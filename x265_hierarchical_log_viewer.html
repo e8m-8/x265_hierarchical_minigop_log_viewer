@@ -1,0 +1,1922 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HEVC Adaptive Hierarchical MiniGOP 编码帧时间轴分析仪</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            analyzer: {
+              bg: '#0B0F19',
+              panel: '#111827',
+              card: '#161F33',
+              border: '#1E293B',
+              grid: '#182236'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* 自定义滚动条与广播级分析仪细节样式 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0B0F19;
+      border-top: 1px solid #1E293B;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 5px;
+      border: 2px solid #0B0F19;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+
+    .timeline-grid-bg {
+      background-image: 
+        linear-gradient(to right, rgba(30, 41, 59, 0.35) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(30, 41, 59, 0.45) 1px, transparent 1px);
+      background-size: 80px 100%, 100% 100%;
+    }
+
+    .frame-card {
+      transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.14s ease, border-color 0.14s ease, opacity 0.15s ease;
+      will-change: transform, left, top;
+    }
+    .frame-card:hover {
+      z-index: 40 !important;
+      transform: translate(-50%, -50%) scale(1.04) !important;
+    }
+    .frame-card.selected-frame {
+      z-index: 45 !important;
+      box-shadow: 0 0 0 2px #fff, 0 0 24px rgba(56, 189, 248, 0.55) !important;
+    }
+
+    @keyframes pulseLine {
+      0%, 100% { opacity: 0.85; }
+      50% { opacity: 1; }
+    }
+    .scenecut-line {
+      animation: pulseLine 2.4s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="bg-analyzer-bg text-slate-200 font-sans antialiased h-screen flex flex-col overflow-hidden select-none">
+
+  <!-- 顶部主导航与全局控制栏 -->
+  <header class="bg-analyzer-panel border-b border-analyzer-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 z-50 shadow-lg">
+    <!-- 品牌与文件标题 -->
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center shadow-md shadow-cyan-500/20 border border-cyan-400/30">
+        <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/>
+        </svg>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">HEVC Adaptive Hierarchical MiniGOP 分析仪</h1>
+          <span id="datasetBadge" class="px-2 py-0.5 text-[11px] font-mono font-semibold rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            内置 38 帧 (Enc 0–38)
+          </span>
+        </div>
+        <p id="fileNameSubtitle" class="text-[11px] text-slate-400 font-mono truncate max-w-md">
+          按 Encode Order 排列
+        </p>
+      </div>
+    </div>
+
+    <!-- 核心操作按钮组 -->
+    <div class="flex flex-wrap items-center gap-2">
+      <!-- 导入完整日志 -->
+      <label class="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 active:bg-cyan-700 text-white text-xs font-semibold transition shadow-sm shadow-cyan-500/25">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+        </svg>
+        <span>导入完整帧日志 (.txt/.csv)</span>
+        <input type="file" id="logFileInput" accept=".txt,.csv,.log" class="hidden" />
+      </label>
+
+      <!-- 粘贴日志弹窗触发 -->
+      <button id="openPasteModalBtn" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition">
+        <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/>
+        </svg>
+        <span>粘贴文本</span>
+      </button>
+
+      <div class="h-5 w-px bg-slate-700/80 mx-0.5 hidden sm:block"></div>
+
+      <!-- Scenecut 快速跳转 -->
+      <div class="inline-flex items-center rounded-lg bg-rose-950/50 border border-rose-500/35 p-0.5">
+        <button id="prevScenecutBtn" title="跳转到上一个 Scenecut" class="px-2 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20 rounded-md transition flex items-center gap-1">
+          <span>◀</span>
+        </button>
+        <span id="scenecutCounter" class="px-2 text-[11px] font-mono font-semibold text-rose-200 flex items-center gap-1">
+          <span class="text-rose-400">⚡</span> SC: 0/0
+        </span>
+        <button id="nextScenecutBtn" title="跳转到下一个 Scenecut" class="px-2 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20 rounded-md transition flex items-center gap-1">
+          <span>▶</span>
+        </button>
+      </div>
+
+      <!-- 快速定位 Enc / POC -->
+      <div class="inline-flex items-center bg-slate-900 border border-slate-700 rounded-lg overflow-hidden">
+        <select id="jumpTypeSelect" class="bg-slate-800 text-[11px] font-mono text-slate-300 px-2 py-1.5 border-r border-slate-700 focus:outline-none">
+          <option value="enc">Enc #</option>
+          <option value="poc">POC #</option>
+        </select>
+        <input id="jumpInput" type="number" min="0" placeholder="帧号..." class="w-16 bg-transparent px-2 py-1 text-xs font-mono text-white focus:outline-none" />
+        <button id="jumpBtn" class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-cyan-400 transition">
+          跳转
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 第二层：全局统计摘要 + 视图与缩放控制栏 -->
+  <section class="bg-[#0E1422] border-b border-analyzer-border px-4 py-2 flex flex-wrap items-center justify-between gap-3 shrink-0 z-40 text-xs">
+    <!-- 全局统计指标 -->
+    <div id="globalStatsBar" class="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px]">
+      <div class="flex items-center gap-1.5">
+        <span class="text-slate-400">总帧数:</span>
+        <span id="statTotalFrames" class="font-bold text-white">395</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <span class="inline-flex items-center gap-1 text-amber-400"><i class="w-2 h-2 rounded-full bg-amber-400"></i>I:<b id="statCountI">0</b></span>
+        <span class="inline-flex items-center gap-1 text-cyan-400"><i class="w-2 h-2 rounded-full bg-cyan-400"></i>P:<b id="statCountP">0</b></span>
+        <span class="inline-flex items-center gap-1 text-indigo-400"><i class="w-2 h-2 rounded-full bg-indigo-400"></i>B:<b id="statCountB">0</b></span>
+        <span class="inline-flex items-center gap-1 text-emerald-400"><i class="w-2 h-2 rounded-full bg-emerald-400 border border-dashed border-emerald-200"></i>b:<b id="statCountb">0</b></span>
+      </div>
+      <div class="hidden xl:flex items-center gap-1.5">
+        <span class="text-slate-400">平均Bits:</span>
+        <span id="statAvgBits" class="font-semibold text-slate-200">-</span>
+      </div>
+      <div class="hidden lg:flex items-center gap-1.5">
+        <span class="text-slate-400">平均QP:</span>
+        <span id="statAvgQP" class="font-semibold text-amber-300">-</span>
+      </div>
+      <div id="statPsnrWrap" class="hidden md:flex items-center gap-1.5">
+        <span class="text-slate-400">YUV-PSNR:</span>
+        <span id="statAvgPSNR" class="font-semibold text-sky-300">-</span>
+      </div>
+      <div id="statSsimWrap" class="hidden md:flex items-center gap-1.5">
+        <span class="text-slate-400">SSIM:</span>
+        <span id="statAvgSSIM" class="font-semibold text-emerald-300">-</span>
+      </div>
+    </div>
+
+    <!-- 视图调节控件 -->
+    <div class="flex flex-wrap items-center gap-3">
+      <!-- 帧排列顺序 -->
+      <div class="flex items-center gap-1.5">
+        <span class="text-[11px] text-slate-400">帧排列:</span>
+        <select id="orderModeSelect" class="bg-slate-800/90 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200 focus:outline-none">
+          <option value="enc" selected>Encode Order</option>
+          <option value="poc">POC（显示顺序）</option>
+        </select>
+      </div>
+
+      <!-- 卡片面积缩放映射 -->
+      <div class="flex items-center gap-1.5">
+        <span class="text-[11px] text-slate-400">Bits尺寸映射:</span>
+        <select id="scaleModeSelect" class="bg-slate-800/90 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200 focus:outline-none">
+          <option value="sqrt" selected>平方根比例 (推荐)</option>
+          <option value="linear">线性比例 (强对比)</option>
+          <option value="log">对数比例 (均衡)</option>
+          <option value="uniform">统一紧凑卡片</option>
+        </select>
+      </div>
+
+      <!-- 横向间距调节 -->
+      <div class="flex items-center gap-1.5">
+        <span class="text-[11px] text-slate-400">横向间距:</span>
+        <input id="spacingSlider" type="range" min="118" max="240" value="152" class="w-20 accent-cyan-500 cursor-pointer" />
+        <span id="spacingVal" class="text-[11px] font-mono text-slate-300 w-9">152px</span>
+      </div>
+
+      <!-- 连线开关 -->
+      <label class="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-300 hover:text-white">
+        <input id="toggleOrderLines" type="checkbox" checked class="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0" />
+        <span>编码顺序连线</span>
+      </label>
+
+      <label class="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-300 hover:text-white">
+        <input id="toggleRefLines" type="checkbox" class="rounded bg-slate-800 border-slate-600 text-indigo-500 focus:ring-0" />
+        <span>L0/L1参考连线</span>
+      </label>
+
+      <!-- 类型高亮过滤 -->
+      <div class="flex items-center gap-1 bg-slate-900/90 p-0.5 rounded-lg border border-slate-800">
+        <button data-filter="ALL" class="filter-btn px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-700 text-white">全部</button>
+        <button data-filter="I" class="filter-btn px-2 py-0.5 rounded text-[11px] font-medium text-amber-400 hover:bg-slate-800">I</button>
+        <button data-filter="P" class="filter-btn px-2 py-0.5 rounded text-[11px] font-medium text-cyan-400 hover:bg-slate-800">P</button>
+        <button data-filter="B" class="filter-btn px-2 py-0.5 rounded text-[11px] font-medium text-indigo-400 hover:bg-slate-800">B</button>
+        <button data-filter="b" class="filter-btn px-2 py-0.5 rounded text-[11px] font-medium text-emerald-400 hover:bg-slate-800">b</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 第三层：主工作区（左侧泳道标签 + 中央横向时间轴视口 + 右侧详情抽屉） -->
+  <main class="flex-1 flex overflow-hidden relative">
+    
+    <!-- 左侧固定 Y 轴层级轨道标题栏 -->
+    <aside id="laneHeaders" class="w-36 sm:w-44 bg-analyzer-panel border-r border-analyzer-border shrink-0 flex flex-col justify-between z-30 shadow-xl">
+      <!-- 动态由 JS 渲染各 Temporal Sub Layer 泳道标签 -->
+    </aside>
+
+    <!-- 中央可横向滚动与拖拽的时间轴视口 -->
+    <div id="timelineViewport" class="flex-1 overflow-x-auto overflow-y-hidden relative cursor-grab active:cursor-grabbing timeline-grid-bg">
+      <!-- 虚拟画布容器，总宽度 = frames.length * spacing -->
+      <div id="timelineCanvas" class="relative h-full">
+        <!-- SVG 连线层（编码顺序轨迹 + L0/L1 参考依赖曲线） -->
+        <svg id="connectionsSvg" class="absolute inset-0 w-full h-full pointer-events-none z-10"></svg>
+        <!-- Scenecut 警戒线层 -->
+        <div id="scenecutLayer" class="absolute inset-0 pointer-events-none z-20"></div>
+        <!-- 虚拟化帧卡片容器 -->
+        <div id="framesLayer" class="absolute inset-0 z-20"></div>
+      </div>
+    </div>
+
+    <!-- 右侧可折叠帧详情抽屉 -->
+    <aside id="detailDrawer" class="w-80 sm:w-96 bg-analyzer-panel border-l border-analyzer-border shrink-0 flex flex-col z-40 shadow-2xl transition-all duration-200 hidden">
+      <div class="px-4 py-3 border-b border-analyzer-border flex items-center justify-between bg-slate-900/60">
+        <div class="flex items-center gap-2">
+          <span id="drawerTypeBadge" class="px-2 py-0.5 rounded text-xs font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">P-SLICE</span>
+          <h2 class="text-sm font-bold text-white font-mono" id="drawerTitle">Enc #0 / POC #0</h2>
+        </div>
+        <button id="closeDrawerBtn" class="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div id="drawerContent" class="p-4 overflow-y-auto flex-1 space-y-4 text-xs">
+        <!-- 动态填充帧详细信息 -->
+      </div>
+    </aside>
+
+    <!-- 底部提示浮窗（消息通知替代 alert） -->
+    <div id="toastBanner" class="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-800/95 border border-cyan-500/40 text-xs text-cyan-200 shadow-xl opacity-0 pointer-events-none transition-opacity duration-200 flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+      <span id="toastText">已加载数据</span>
+    </div>
+  </main>
+
+  <!-- 第四层：底部迷你概览导航条 (Minimap) -->
+  <footer class="h-14 bg-analyzer-panel border-t border-analyzer-border px-3 py-1.5 flex items-center gap-3 shrink-0 z-40">
+    <div class="text-[10px] font-mono text-slate-400 shrink-0 leading-tight">
+      <div class="text-slate-300 font-semibold">HeatMap 导航</div>
+      <div id="viewportRangeText">Enc 0 - 15</div>
+    </div>
+    <div class="shrink-0">
+      <select id="minimapMetricSelect" class="px-2 py-1.5 rounded border border-slate-700 bg-slate-800 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500">
+        <option value="bits">Bits</option>
+        <option value="psnr">YUV-PSNR</option>
+        <option value="ssim">SSIM</option>
+      </select>
+    </div>
+    <div id="minimapContainer" class="flex-1 h-full bg-[#070A12] rounded-md border border-slate-800 relative overflow-hidden cursor-pointer">
+      <canvas id="minimapCanvas" class="w-full h-full block"></canvas>
+      <div id="minimapViewportBox" class="absolute top-0 bottom-0 bg-cyan-400/15 border-x-2 border-y border-cyan-400/80 pointer-events-none shadow-[0_0_12px_rgba(34,211,238,0.25)]"></div>
+      <div id="minimapTooltip" class="hidden absolute z-20 pointer-events-none px-3 py-2 rounded bg-slate-950/95 border border-slate-600 text-[11px] font-sans text-slate-100 whitespace-normal shadow-xl" style="max-width: min(420px, calc(100% - 12px)); line-height: 1.55;"></div>
+    </div>
+    <button id="minimapExpandBtn" class="shrink-0 px-2.5 py-1.5 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-200" title="向上展开 Minimap">展开 ↑</button>
+    <div class="text-[10px] font-mono text-slate-400 shrink-0 hidden md:flex flex-col items-end leading-tight">
+      <span>提示: 拖拽平移 • Shift+滚轮横向滚动</span>
+      <span>点击卡片查看 L0/L1 与 CU 划分</span>
+    </div>
+  </footer>
+
+  <!-- 粘贴日志文本模态框 -->
+  <div id="pasteModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+    <div class="bg-analyzer-panel border border-slate-700 rounded-xl max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col">
+      <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-white">粘贴完整 HEVC 编码日志 (CSV / TXT)</h3>
+        <button id="closePasteModalBtn" class="text-slate-400 hover:text-white p-1">✕</button>
+      </div>
+      <div class="p-4 space-y-3">
+        <p class="text-xs text-slate-400">
+          请将 log 的全部内容粘贴到下方文本框中（支持包含表头及帧行完整数据）：
+        </p>
+        <textarea id="pasteTextarea" rows="10" placeholder="Encode Order,POC,Slice Type,Temporal Sub Layer ID,Scenecut,Bits,..." class="w-full bg-[#080C15] border border-slate-700 rounded-lg p-3 font-mono text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"></textarea>
+      </div>
+      <div class="px-4 py-3 bg-slate-900/70 border-t border-slate-800 flex justify-end gap-2">
+        <button id="cancelPasteBtn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">取消</button>
+        <button id="confirmPasteBtn" class="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white">解析并渲染时间轴</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * 内置示例日志数据（包含完整的多层 Adaptive Hierarchical MiniGOP 结构及 Scenecut 示例）
+     * ============================================================================
+     */
+    const EMBEDDED_LOG_DATA = `Layer , Encode Order, Type, POC, QP, Bits, Scenecut, Temporal Sub Layer ID, RateFactor, BufferFill, BufferFillFinal, Y PSNR, U PSNR, V PSNR, YUV PSNR, SSIM, SSIM(dB), Latency, List 0, List 1, Intra 64x64 DC, Intra 64x64 Planar, Intra 64x64 Ang, Intra 32x32 DC, Intra 32x32 Planar, Intra 32x32 Ang, Intra 16x16 DC, Intra 16x16 Planar, Intra 16x16 Ang, Intra 8x8 DC, Intra 8x8 Planar, Intra 8x8 Ang, 4x4, Inter 64x64, Inter 32x32, Inter 16x16, Inter 8x8, Skip 64x64, Skip 32x32, Skip 16x16, Skip 8x8, Merge 64x64, Merge 32x32, Merge 16x16, Merge 8x8
+0, 0, I-SLICE,    0, 21.65,     691688, 0,0,21.087,144000000.000, 149981645.333,45.258, 50.674, 49.266, 46.436, 0.988876, 19.537,56,  -, -, 0.00%,  0.00%,  0.00%, 2.35%,  0.34%,  5.74%, 5.17%,  0.84%, 12.91%, 8.42%,  1.67%, 28.22%,34.33%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%,  0.00%
+0, 1, P-SLICE,    4, 21.63,     413224, 0,0,24.000,144000000.000, 156241754.667,43.944, 50.492, 49.383, 45.442, 0.988598, 19.430,53, 0 , -, 0.00%,  0.00%,  0.00%, 0.33%,  0.07%,  1.11%, 1.27%,  0.54%,  3.58%, 2.01%,  0.68%,  8.48%, 0.00%,  0.21%,  2.38%,  9.83%, 41.03%,  0.00%,  0.32%,  1.59%,  6.30%,  0.18%,  2.28%,  3.81%, 13.99%
+0, 2, B-SLICE,    2, 24.01,     135152, 0,1,22.408,144000000.000, 160000000.000,43.591, 50.410, 48.968, 45.116, 0.986276, 18.625,56, 0 ,4 , 0.00%,  0.00%,  0.00%, 0.39%,  0.02%,  1.53%, 1.01%,  0.12%,  3.57%, 1.68%,  0.02%,  4.72%, 0.00%,  0.37%,  4.40%, 13.68%, 21.48%,  0.00%,  0.96%,  3.55%,  5.66%,  1.57%,  5.46%, 10.85%, 18.98%
+0, 3, b-SLICE,    1, 25.77,      44912, 0,2,24.000,144000000.000, 160000000.000,43.783, 50.616, 49.077, 45.299, 0.987239, 18.941,58, 0 ,2 4 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.51%, 0.07%,  0.00%,  1.89%, 0.55%,  0.04%,  2.73%, 0.00%,  1.09%,  8.19%, 11.97%,  8.52%,  0.00%,  1.42%,  2.18%,  3.13%,  4.51%, 28.09%, 10.26%, 14.85%
+0, 4, b-SLICE,    3, 24.17,      48896, 0,2,26.271,144000000.000, 160000000.000,43.635, 50.723, 49.445, 45.248, 0.987896, 19.171,57, 2 0 ,4 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.70%, 0.24%,  0.00%,  1.34%, 0.46%,  0.09%,  2.29%, 0.00%,  0.86%,  7.39%, 10.45%,  9.44%,  0.00%,  1.86%,  2.72%,  3.09%,  2.87%, 23.10%, 17.69%, 15.40%
+0, 5, P-SLICE,   12, 21.25,     405088, 0,0,24.000,144000000.000, 160000000.000,44.251, 50.127, 49.048, 45.585, 0.989948, 19.977,49, 4 0 , -, 0.00%,  0.00%,  0.00%, 0.13%,  0.03%,  0.22%, 0.33%,  0.07%,  1.04%, 0.95%,  0.35%,  3.59%, 0.00%,  0.42%,  2.99%, 10.08%, 51.92%,  0.00%,  0.22%,  1.86%,  8.02%,  0.04%,  1.02%,  3.78%, 12.91%
+0, 6, B-SLICE,    8, 24.41,      99840, 0,1,24.679,144000000.000, 160000000.000,43.406, 50.333, 49.647, 45.052, 0.989077, 19.617,54, 4 0 ,12 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.20%,  0.02%,  0.41%, 0.38%,  0.18%,  1.56%, 0.00%,  0.54%,  6.05%, 17.23%, 20.09%,  0.00%,  1.38%,  5.98%,  8.34%,  1.36%,  6.85%, 12.78%, 16.68%
+0, 7, B-SLICE,    6, 24.64,      46416, 0,2,24.679,144000000.000, 160000000.000,43.533, 50.678, 50.000, 45.235, 0.989562, 19.814,57, 4 0 ,8 12 , 0.00%,  0.00%,  0.00%, 0.03%,  0.00%,  0.00%, 0.17%,  0.03%,  0.34%, 0.69%,  0.23%,  1.95%, 0.00%,  1.21%,  8.35%,  9.76%, 10.19%,  0.00%,  3.10%,  5.05%,  4.39%,  2.70%, 17.08%, 17.17%, 17.54%
+0, 8, b-SLICE,    5, 26.25,      23232, 0,3,24.340,144000000.000, 160000000.000,43.019, 50.589, 49.732, 44.804, 0.988500, 19.393,59, 4 0 ,6 8 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.27%, 0.27%,  0.00%,  1.36%, 1.36%,  0.14%,  3.58%, 0.00%,  1.31%,  5.84%,  4.35%,  4.12%,  0.00%,  2.13%,  1.04%,  1.27%,  6.79%, 38.99%, 11.78%, 15.40%
+0, 9, b-SLICE,    7, 26.53,      14304, 0,3,24.679,144000000.000, 160000000.000,43.062, 50.438, 49.861, 44.834, 0.988927, 19.558,58, 6 4 0 ,8 12 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.05%, 0.00%,  0.00%,  0.10%, 0.00%,  2.06%,  4.45%,  2.73%,  3.59%,  0.00%,  2.10%,  1.87%,  2.25%,  8.46%, 35.25%, 16.31%, 20.80%
+0, 10, B-SLICE,   10, 24.95,      42960, 0,2,24.679,144000000.000, 160000000.000,43.565, 50.217, 49.468, 45.134, 0.989432, 19.760,56, 8 6 4 0 ,12 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.03%,  0.03%, 0.03%,  0.00%,  0.03%, 0.00%,  0.41%,  7.83%, 10.26%,  9.64%,  0.00%,  3.05%,  5.12%,  5.66%,  2.35%, 16.36%, 18.63%, 20.59%
+0, 11, b-SLICE,    9, 26.48,      10280, 0,3,24.000,144000000.000, 160000000.000,43.553, 50.415, 49.740, 45.184, 0.989744, 19.890,58, 8 6 4 0 ,10 12 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.05%, 0.00%,  1.76%,  3.42%,  1.42%,  3.17%,  0.00%,  1.22%,  0.83%,  1.42%,  9.42%, 36.85%, 16.45%, 24.01%
+0, 12, b-SLICE,   11, 26.39,      16280, 0,3,26.271,144000000.000, 160000000.000,43.133, 50.146, 49.237, 44.772, 0.988847, 19.526,57, 10 8 6 4 0 ,12 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.49%,  6.13%,  4.59%,  3.16%,  0.00%,  3.57%,  3.57%,  3.84%,  4.29%, 34.69%, 17.12%, 18.55%
+0, 13, P-SLICE,   16, 21.40,     292608, 0,0,24.000,144000000.000, 160000000.000,44.103, 50.180, 49.283, 45.510, 0.989431, 19.760,53, 12 4 0 , -, 0.00%,  0.00%,  0.00%, 0.04%,  0.00%,  0.08%, 0.06%,  0.00%,  0.17%, 0.09%,  0.05%,  0.98%, 0.00%,  0.36%,  3.78%, 10.88%, 47.32%,  0.00%,  0.37%,  1.86%,  8.09%,  0.16%,  1.65%,  4.47%, 19.59%
+0, 14, B-SLICE,   14, 25.45,      26520, 0,1,22.408,144000000.000, 160000000.000,43.466, 50.275, 49.350, 45.053, 0.989117, 19.632,56, 12 4 0 ,16 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.03%, 0.00%,  0.43%,  6.78%,  5.31%,  7.67%,  0.00%,  3.93%,  3.83%,  3.80%,  3.37%, 23.03%, 19.50%, 22.32%
+0, 15, b-SLICE,   13, 24.16,      37624, 0,2,24.000,144000000.000, 160000000.000,43.471, 50.179, 49.242, 45.031, 0.989074, 19.615,58, 12 4 0 ,14 16 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.03%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.06%, 0.00%,  1.54%,  8.25%,  7.91%,  8.38%,  0.00%,  3.34%,  3.97%,  4.57%,  3.02%, 20.60%, 16.70%, 21.61%
+0, 16, b-SLICE,   15, 24.18,      26944, 0,2,26.271,144000000.000, 160000000.000,43.840, 50.352, 49.510, 45.362, 0.989669, 19.859,57, 14 12 4 0 ,16 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.06%, 0.00%,  0.87%,  5.23%,  5.62%,  6.52%,  0.00%,  2.46%,  2.83%,  3.85%,  2.71%, 25.37%, 22.12%, 22.36%
+0, 17, P-SLICE,   26, 21.36,     388624, 0,0,24.000,144000000.000, 160000000.000,44.055, 50.133, 49.355, 45.477, 0.989058, 19.609,47, 16 12 4 0 , -, 0.00%,  0.00%,  0.00%, 0.08%,  0.02%,  0.17%, 0.27%,  0.05%,  0.58%, 0.97%,  0.53%,  3.67%, 0.00%,  0.34%,  3.57%, 10.08%, 54.37%,  0.00%,  0.11%,  1.22%,  7.29%,  0.00%,  0.34%,  3.07%, 13.28%
+0, 18, B-SLICE,   20, 23.06,     108784, 0,1,24.679,144000000.000, 160000000.000,43.846, 50.374, 49.491, 45.368, 0.989433, 19.760,54, 16 12 4 0 ,26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.12%, 0.00%,  0.00%,  0.02%, 0.00%,  0.02%,  0.34%, 0.00%,  1.03%,  7.86%, 18.18%, 21.17%,  0.00%,  1.14%,  6.74%, 11.21%,  0.25%,  3.01%,  9.98%, 18.94%
+0, 19, B-SLICE,   18, 24.71,      35232, 0,2,24.679,144000000.000, 160000000.000,43.700, 50.406, 49.593, 45.275, 0.989492, 19.785,57, 16 12 4 0 ,20 26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.09%, 0.00%,  1.31%,  7.89%,  6.32%,  8.68%,  0.00%,  3.26%,  4.08%,  6.06%,  2.82%, 18.57%, 15.60%, 25.33%
+0, 20, b-SLICE,   17, 26.09,      12680, 0,3,24.340,144000000.000, 160000000.000,43.424, 50.343, 49.535, 45.052, 0.989153, 19.647,59, 16 12 4 ,18 20 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.09%, 0.00%,  1.49%,  4.41%,  2.09%,  2.92%,  0.00%,  3.16%,  1.25%,  3.11%,  7.99%, 36.68%, 13.28%, 23.54%
+0, 21, b-SLICE,   19, 26.43,      13720, 0,3,24.679,144000000.000, 160000000.000,43.363, 50.293, 49.448, 44.990, 0.988990, 19.582,58, 18 16 12 4 ,20 26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  2.16%,  3.70%,  2.43%,  3.17%,  0.00%,  2.20%,  1.15%,  0.84%,  7.36%, 32.45%, 17.72%, 26.81%
+0, 22, B-SLICE,   22, 24.24,      72568, 0,2,26.611,144000000.000, 160000000.000,43.641, 50.333, 49.489, 45.208, 0.989152, 19.647,56, 20 18 16 12 4 ,26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.10%, 0.00%,  0.64%,  6.74%, 16.71%, 14.81%,  0.00%,  1.94%,  7.21%,  9.19%,  1.49%,  7.25%, 14.55%, 19.38%
+0, 23, b-SLICE,   21, 26.97,       8528, 0,3,23.767,144000000.000, 160000000.000,43.689, 50.413, 49.623, 45.271, 0.989471, 19.776,58, 20 18 16 12 ,22 26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.87%,  1.33%,  0.92%,  2.67%,  0.00%,  1.06%,  0.87%,  1.06%,  8.92%, 39.86%, 13.47%, 28.97%
+0, 24, B-SLICE,   24, 25.68,      37504, 0,3,23.767,144000000.000, 160000000.000,43.489, 50.276, 49.527, 45.092, 0.988917, 19.554,56, 22 20 18 16 12 ,26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.03%,  0.00%,  0.08%, 0.00%,  0.68%,  8.35%,  8.68%,  9.26%,  0.00%,  2.85%,  4.82%,  3.59%,  2.74%, 17.23%, 16.43%, 25.25%
+0, 25, b-SLICE,   23, 25.94,      15216, 0,4,24.000,144000000.000, 160000000.000,43.565, 50.318, 49.576, 45.161, 0.989237, 19.680,58, 22 20 18 16 ,24 26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  2.14%,  3.04%,  2.22%,  3.45%,  0.00%,  3.25%,  1.77%,  1.89%,  6.49%, 29.63%, 17.96%, 28.15%
+0, 26, b-SLICE,   25, 25.55,      22280, 0,4,26.271,144000000.000, 160000000.000,43.421, 50.241, 49.541, 45.039, 0.988843, 19.525,57, 24 22 20 18 16 ,26 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.07%, 0.00%,  0.89%,  6.40%,  4.39%,  4.98%,  0.00%,  3.69%,  3.40%,  4.06%,  3.10%, 28.26%, 17.21%, 23.57%
+0, 27, P-SLICE,   32, 21.67,     301704, 0,0,24.000,144000000.000, 160000000.000,43.756, 49.914, 49.329, 45.223, 0.988438, 19.370,51, 26 16 , -, 0.00%,  0.00%,  0.00%, 0.01%,  0.00%,  0.11%, 0.11%,  0.01%,  0.22%, 0.53%,  0.26%,  1.92%, 0.00%,  0.31%,  3.47%, 11.48%, 49.70%,  0.00%,  0.32%,  1.95%,  9.16%,  0.03%,  0.98%,  3.76%, 15.67%
+0, 28, B-SLICE,   28, 24.56,      64760, 0,1,24.340,144000000.000, 160000000.000,43.475, 50.135, 49.504, 45.061, 0.988627, 19.441,56, 26 16 ,32 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.29%, 0.00%,  0.76%,  6.43%, 14.64%, 14.08%,  0.00%,  1.75%,  7.18%,  8.55%,  1.30%,  8.45%, 15.50%, 21.07%
+0, 29, b-SLICE,   27, 24.03,      38544, 0,2,24.679,144000000.000, 160000000.000,43.433, 50.107, 49.439, 45.018, 0.988603, 19.432,58, 26 16 ,28 32 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.06%, 0.00%,  1.56%,  7.99%,  7.29%,  8.14%,  0.00%,  3.19%,  4.93%,  5.13%,  2.54%, 18.88%, 16.73%, 23.57%
+0, 30, B-SLICE,   30, 24.66,      45624, 0,2,24.679,144000000.000, 160000000.000,43.601, 50.155, 49.583, 45.168, 0.988925, 19.557,56, 28 26 16 ,32 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.07%, 0.00%,  0.68%,  7.04%,  9.61%, 10.13%,  0.00%,  2.90%,  7.56%,  6.69%,  1.85%, 13.29%, 17.15%, 23.04%
+0, 31, b-SLICE,   29, 27.00,      11504, 0,3,24.000,144000000.000, 160000000.000,43.518, 50.185, 49.631, 45.115, 0.989078, 19.617,58, 28 26 16 ,30 32 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.09%, 0.00%,  1.63%,  3.21%,  2.02%,  2.81%,  0.00%,  1.93%,  1.41%,  1.10%,  7.39%, 35.27%, 17.11%, 26.03%
+0, 32, b-SLICE,   31, 26.25,      17544, 0,3,26.271,144000000.000, 160000000.000,43.121, 50.050, 49.488, 44.783, 0.988160, 19.266,57, 30 28 26 16 ,32 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.61%,  6.29%,  3.38%,  4.27%,  0.00%,  3.16%,  2.23%,  2.23%,  3.88%, 32.87%, 18.89%, 22.20%
+0, 33, P-SLICE,   38, 22.54,     297968, 0,0,24.000,144000000.000, 160000000.000,43.092, 49.549, 48.985, 44.636, 0.986898, 18.827,51, 32 26 16 , -, 0.00%,  0.00%,  0.00%, 0.06%,  0.02%,  0.14%, 0.10%,  0.02%,  0.49%, 0.53%,  0.27%,  2.21%, 0.00%,  0.32%,  3.47%, 12.17%, 51.09%,  0.00%,  0.19%,  1.71%,  8.81%,  0.04%,  0.73%,  3.49%, 14.15%
+0, 34, B-SLICE,   34, 24.19,     108824, 0,1,24.340,144000000.000, 160000000.000,42.833, 49.882, 49.304, 44.523, 0.986838, 18.807,56, 32 26 16 ,38 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.02%, 0.00%,  0.00%,  0.02%, 0.00%,  0.00%,  0.20%, 0.00%,  0.85%,  5.54%, 18.91%, 22.09%,  0.00%,  1.50%,  5.87%,  9.36%,  0.51%,  4.88%,  9.99%, 20.27%
+0, 35, b-SLICE,   33, 24.03,      45520, 0,2,24.679,144000000.000, 160000000.000,43.191, 49.978, 49.413, 44.817, 0.987794, 19.134,58, 32 26 16 ,34 38 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.03%, 0.00%,  1.02%,  7.09%,  8.88%,  8.56%,  0.00%,  2.39%,  5.02%,  5.38%,  2.02%, 18.12%, 16.71%, 24.77%
+0, 36, B-SLICE,   36, 24.26,      98008, 0,2,24.679,144000000.000, 160000000.000,42.950, 49.924, 49.399, 44.628, 0.987171, 18.918,56, 34 32 26 16 ,38 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.03%, 0.00%,  0.02%,  0.02%, 0.00%,  0.00%,  0.07%, 0.00%,  0.92%,  5.54%, 19.41%, 19.26%,  0.00%,  1.24%,  6.06%,  9.14%,  0.69%,  5.65%, 11.80%, 20.15%
+0, 37, b-SLICE,   35, 26.98,      16080, 0,3,24.000,144000000.000, 160000000.000,42.709, 49.929, 49.390, 44.447, 0.987175, 18.920,58, 34 32 26 16 ,36 38 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.08%, 0.00%,  1.11%,  4.30%,  3.00%,  4.07%,  0.00%,  2.69%,  2.53%,  2.30%,  5.38%, 32.33%, 17.05%, 25.15%
+0, 38, b-SLICE,   37, 25.75,      48768, 0,3,24.000,144000000.000, 160000000.000,42.803, 49.912, 49.419, 44.519, 0.987116, 18.900,57, 36 34 32 26 16 ,38 , 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.00%, 0.00%,  0.00%,  0.05%, 0.00%,  0.96%,  8.55%, 15.79%,  9.09%,  0.00%,  3.02%,  9.44%,  7.10%,  1.57%, 10.49%, 15.16%, 18.79%`;
+
+    /**
+     * ============================================================================
+     * 应用全局状态管理
+     * ============================================================================
+     */
+    const state = {
+      frames: [],              // 解析后的全部帧数组
+      pocMap: new Map(),       // POC -> Frame 索引映射
+      scenecuts: [],           // Scenecut 帧的 Encode Order 列表
+      currentScenecutIdx: -1,  // 当前定位到的 Scenecut 索引
+      selectedEnc: null,       // 当前点击选中的 Encode Order
+      hoveredEnc: null,        // 当前悬停的 Encode Order
+      maxLayer: 1,             // 最大 Temporal Sub Layer ID
+      minBits: 100,
+      maxBits: 700000,
+      hasRateFactor: true,
+      hasBufferFill: true,
+      hasBufferFillFinal: true,
+      hasPsnr: true,
+      hasSsim: true,
+      minimapMetric: 'bits',       // 'bits' | 'psnr' | 'ssim'
+      minimapExpanded: false,
+      minimapZoom: 1,
+      minimapOffset: 0,
+      scaleMode: 'sqrt',       // 'sqrt' | 'linear' | 'log' | 'uniform'
+      orderMode: 'enc',        // 'enc' | 'poc'
+      filterType: 'ALL',       // 'ALL' | 'I' | 'P' | 'B' | 'b'
+      spacing: 162,            // 横向帧间距 (px)
+      showOrderLines: true,    // 是否显示编码顺序连线
+      showRefLines: false,     // 是否显示 L0/L1 参考依赖连线
+      isDragging: false,
+      dragStartX: 0,
+      dragScrollLeft: 0,
+      hasDragged: false
+    };
+
+    // DOM 引用缓存
+    const els = {
+      datasetBadge: document.getElementById('datasetBadge'),
+      fileNameSubtitle: document.getElementById('fileNameSubtitle'),
+      logFileInput: document.getElementById('logFileInput'),
+      openPasteModalBtn: document.getElementById('openPasteModalBtn'),
+      pasteModal: document.getElementById('pasteModal'),
+      closePasteModalBtn: document.getElementById('closePasteModalBtn'),
+      cancelPasteBtn: document.getElementById('cancelPasteBtn'),
+      confirmPasteBtn: document.getElementById('confirmPasteBtn'),
+      pasteTextarea: document.getElementById('pasteTextarea'),
+      prevScenecutBtn: document.getElementById('prevScenecutBtn'),
+      nextScenecutBtn: document.getElementById('nextScenecutBtn'),
+      scenecutCounter: document.getElementById('scenecutCounter'),
+      jumpTypeSelect: document.getElementById('jumpTypeSelect'),
+      jumpInput: document.getElementById('jumpInput'),
+      jumpBtn: document.getElementById('jumpBtn'),
+      statTotalFrames: document.getElementById('statTotalFrames'),
+      statCountI: document.getElementById('statCountI'),
+      statCountP: document.getElementById('statCountP'),
+      statCountB: document.getElementById('statCountB'),
+      statCountb: document.getElementById('statCountb'),
+      statAvgBits: document.getElementById('statAvgBits'),
+      statAvgQP: document.getElementById('statAvgQP'),
+      statPsnrWrap: document.getElementById('statPsnrWrap'),
+      statSsimWrap: document.getElementById('statSsimWrap'),
+      statAvgPSNR: document.getElementById('statAvgPSNR'),
+      statAvgSSIM: document.getElementById('statAvgSSIM'),
+      scaleModeSelect: document.getElementById('scaleModeSelect'),
+      orderModeSelect: document.getElementById('orderModeSelect'),
+      spacingSlider: document.getElementById('spacingSlider'),
+      spacingVal: document.getElementById('spacingVal'),
+      toggleOrderLines: document.getElementById('toggleOrderLines'),
+      toggleRefLines: document.getElementById('toggleRefLines'),
+      laneHeaders: document.getElementById('laneHeaders'),
+      timelineViewport: document.getElementById('timelineViewport'),
+      timelineCanvas: document.getElementById('timelineCanvas'),
+      connectionsSvg: document.getElementById('connectionsSvg'),
+      scenecutLayer: document.getElementById('scenecutLayer'),
+      framesLayer: document.getElementById('framesLayer'),
+      detailDrawer: document.getElementById('detailDrawer'),
+      drawerTypeBadge: document.getElementById('drawerTypeBadge'),
+      drawerTitle: document.getElementById('drawerTitle'),
+      drawerContent: document.getElementById('drawerContent'),
+      closeDrawerBtn: document.getElementById('closeDrawerBtn'),
+      minimapContainer: document.getElementById('minimapContainer'),
+      minimapCanvas: document.getElementById('minimapCanvas'),
+      minimapViewportBox: document.getElementById('minimapViewportBox'),
+      minimapTooltip: document.getElementById('minimapTooltip'),
+      minimapExpandBtn: document.getElementById('minimapExpandBtn'),
+      minimapMetricSelect: document.getElementById('minimapMetricSelect'),
+      viewportRangeText: document.getElementById('viewportRangeText'),
+      toastBanner: document.getElementById('toastBanner'),
+      toastText: document.getElementById('toastText')
+    };
+
+    let lastMinimapPointer = null;
+    let minimapTooltipPinned = false;
+
+    /**
+     * 显示顶部/底部平滑通知提示（替代 alert）
+     */
+    let toastTimer = null;
+    function showToast(msg) {
+      els.toastText.textContent = msg;
+      els.toastBanner.classList.remove('opacity-0');
+      els.toastBanner.classList.add('opacity-100');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        els.toastBanner.classList.remove('opacity-100');
+        els.toastBanner.classList.add('opacity-0');
+      }, 2800);
+    }
+
+    /**
+     * 解析参考帧列表字符串（如 "9 6" 或 "-" -> [9, 6]）
+     */
+    function parseRefList(str) {
+      if (!str || str.trim() === '-' || str.trim() === '') return [];
+      return str.trim().split(/\s+/).map(v => parseInt(v, 10)).filter(n => !isNaN(n));
+    }
+
+    /**
+     * 解析 HEVC 编码器日志文本。以日志首行栏目名建立字段索引，
+     * 同时识别 RateFactor / BufferFill / BufferFillFinal / PSNR / SSIM 是否可用。
+     */
+    function parseHevcLog(rawText) {
+      const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (lines.length === 0) {
+        return {
+          frames: [],
+          meta: {
+            hasRateFactor: false,
+            hasBufferFill: false,
+            hasBufferFillFinal: false,
+            hasPsnr: false,
+            hasSsim: false
+          }
+        };
+      }
+
+      const parsedFrames = [];
+      let headerIdx = -1;
+      let headers = [];
+
+      for (let i = 0; i < lines.length; i++) {
+        const candidate = lines[i].split(',').map(c => c.trim());
+        const hasEnc = candidate.some(c => c === 'Encode Order');
+        const hasPoc = candidate.some(c => c === 'POC');
+        const hasType = candidate.some(c => c === 'Type' || c === 'Slice Type');
+        if (hasEnc && hasPoc && hasType) {
+          headerIdx = i;
+          headers = candidate;
+          break;
+        }
+      }
+
+      const columnIndex = new Map(headers.map((name, index) => [name, index]));
+      const findColumn = (...names) => {
+        for (const name of names) if (columnIndex.has(name)) return columnIndex.get(name);
+        return -1;
+      };
+      const read = (cols, ...names) => {
+        const index = findColumn(...names);
+        return index >= 0 ? cols[index] : '';
+      };
+      const isValidNumberText = (value) => {
+        const s = String(value ?? '').replace(/,/g, '').replace(/%$/, '').trim();
+        if (!s || s === '-' || s.toLowerCase() === 'n/a' || s.toLowerCase() === 'nan') return false;
+        return Number.isFinite(parseFloat(s));
+      };
+      const numberOrNull = (value, integer = false) => {
+        if (!isValidNumberText(value)) return null;
+        const cleaned = String(value).replace(/,/g, '').replace(/%$/, '').trim();
+        const parsed = integer ? parseInt(cleaned, 10) : parseFloat(cleaned);
+        return Number.isFinite(parsed) ? parsed : null;
+      };
+      const number = (value, integer = false) => {
+        const v = numberOrNull(value, integer);
+        return v !== null ? v : 0;
+      };
+
+      const hasRateFactorCol = headerIdx >= 0 ? findColumn('RateFactor') >= 0 : true;
+      const hasBufferFillCol = headerIdx >= 0 ? findColumn('BufferFill') >= 0 : true;
+      const hasBufferFillFinalCol = headerIdx >= 0 ? findColumn('BufferFillFinal') >= 0 : true;
+      const hasPsnrCol = headerIdx >= 0 ? findColumn('YUV PSNR', 'Y PSNR', 'U PSNR', 'V PSNR') >= 0 : true;
+      const hasSsimCol = headerIdx >= 0 ? findColumn('SSIM', 'SSIM(dB)') >= 0 : true;
+
+      let anyRateFactor = false;
+      let anyBufferFill = false;
+      let anyBufferFillFinal = false;
+      let anyPsnr = false;
+      let anySsim = false;
+
+      const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
+
+      for (let i = startRow; i < lines.length; i++) {
+        const line = lines[i];
+        if (!/^\d+\s*,/.test(line)) continue;
+        const cols = line.split(',').map(c => c.trim());
+        if (cols.length < 6) continue;
+
+        const get = (...names) => headerIdx >= 0 ? read(cols, ...names) : cols[({
+          'Layer': 0, 'Encode Order': 1, 'Type': 2, 'Slice Type': 2, 'POC': 3,
+          'QP': 4, 'Bits': 5, 'Scenecut': 6, 'Temporal Sub Layer ID': 7,
+          'RateFactor': 8, 'BufferFill': 9, 'BufferFillFinal': 10,
+          'Y PSNR': 11, 'U PSNR': 12, 'V PSNR': 13, 'YUV PSNR': 14,
+          'SSIM': 15, 'SSIM(dB)': 16, 'Latency': 17, 'List 0': 18, 'List 1': 19
+        })[names[0]] ?? -1] ?? '';
+
+        const encOrder = numberOrNull(get('Encode Order'), true);
+        const sliceRaw = get('Type', 'Slice Type');
+        const poc = numberOrNull(get('POC'), true);
+        if (encOrder === null || !sliceRaw || poc === null) continue;
+
+        const qp = number(get('QP'));
+        const bits = number(get('Bits'), true);
+        const scenecut = number(get('Scenecut'), true);
+        const layerId = number(get('Temporal Sub Layer ID'), true);
+
+        const rateFactor = hasRateFactorCol ? numberOrNull(get('RateFactor')) : null;
+        const bufferFill = hasBufferFillCol ? numberOrNull(get('BufferFill')) : null;
+        const bufferFillFinal = hasBufferFillFinalCol ? numberOrNull(get('BufferFillFinal')) : null;
+
+        const yPsnr = hasPsnrCol ? numberOrNull(get('Y PSNR')) : null;
+        const uPsnr = hasPsnrCol ? numberOrNull(get('U PSNR')) : null;
+        const vPsnr = hasPsnrCol ? numberOrNull(get('V PSNR')) : null;
+        const yuvPsnr = hasPsnrCol ? numberOrNull(get('YUV PSNR')) : null;
+
+        const ssim = hasSsimCol ? numberOrNull(get('SSIM')) : null;
+        const ssimDb = hasSsimCol ? numberOrNull(get('SSIM(dB)')) : null;
+
+        if (rateFactor !== null) anyRateFactor = true;
+        if (bufferFill !== null) anyBufferFill = true;
+        if (bufferFillFinal !== null) anyBufferFillFinal = true;
+        if (yuvPsnr !== null || yPsnr !== null || uPsnr !== null || vPsnr !== null) anyPsnr = true;
+        if (ssim !== null || ssimDb !== null) anySsim = true;
+
+        const latency = number(get('Latency'), true);
+        const list0 = parseRefList(get('List 0'));
+        const list1 = parseRefList(get('List 1'));
+
+        let shortType = 'P';
+        if (sliceRaw.startsWith('I') || sliceRaw.startsWith('i')) shortType = 'I';
+        else if (sliceRaw.startsWith('P') || sliceRaw.startsWith('p')) shortType = 'P';
+        else if (sliceRaw.startsWith('B')) shortType = 'B';
+        else if (sliceRaw.startsWith('b')) shortType = 'b';
+
+        const codingStats = {};
+        const codingStatColumns = headers.filter(name => /^(Intra |4x4$|Inter |Skip |Merge )/.test(name));
+        codingStatColumns.forEach(name => {
+          const index = columnIndex.get(name);
+          const raw = cols[index] ?? '';
+          codingStats[name] = { raw, value: number(raw) };
+        });
+
+        parsedFrames.push({
+          idx: parsedFrames.length,
+          encOrder,
+          poc,
+          sliceRaw,
+          shortType,
+          layerId,
+          scenecut,
+          bits,
+          rateFactor,
+          bufferFill,
+          bufferFillFinal,
+          latency,
+          qp,
+          yPsnr,
+          uPsnr,
+          vPsnr,
+          yuvPsnr,
+          ssim,
+          ssimDb,
+          list0,
+          list1,
+          codingStats
+        });
+      }
+
+      parsedFrames.sort((a, b) => a.encOrder - b.encOrder);
+      parsedFrames.forEach((f, idx) => { f.idx = idx; });
+
+      return {
+        frames: parsedFrames,
+        meta: {
+          hasRateFactor: hasRateFactorCol && anyRateFactor,
+          hasBufferFill: hasBufferFillCol && anyBufferFill,
+          hasBufferFillFinal: hasBufferFillFinalCol && anyBufferFillFinal,
+          hasPsnr: hasPsnrCol && anyPsnr,
+          hasSsim: hasSsimCol && anySsim
+        }
+      };
+    }
+
+    /**
+     * 同步 MiniMap 指标下拉框禁用/置灰状态
+     */
+    function syncMinimapMetricOptions() {
+      const select = els.minimapMetricSelect;
+      if (!select) return;
+
+      const psnrOpt = select.querySelector('option[value="psnr"]');
+      const ssimOpt = select.querySelector('option[value="ssim"]');
+
+      const applyOptState = (opt, enabled) => {
+        if (!opt) return;
+        opt.disabled = !enabled;
+        if (!enabled) {
+          opt.classList.add('opacity-40', 'cursor-not-allowed', 'text-slate-500');
+        } else {
+          opt.classList.remove('opacity-40', 'cursor-not-allowed', 'text-slate-500');
+        }
+      };
+
+      applyOptState(psnrOpt, state.hasPsnr);
+      applyOptState(ssimOpt, state.hasSsim);
+
+      if ((state.minimapMetric === 'psnr' && !state.hasPsnr) ||
+          (state.minimapMetric === 'ssim' && !state.hasSsim)) {
+        state.minimapMetric = 'bits';
+      }
+      select.value = state.minimapMetric;
+    }
+
+    /**
+     * 加载并初始化帧数据集
+     */
+    function loadDataset(parsedResult, sourceLabel = '内置示例数据', isFullFile = false) {
+      const frames = Array.isArray(parsedResult) ? parsedResult : (parsedResult?.frames || []);
+      const meta = (!Array.isArray(parsedResult) && parsedResult?.meta) ? parsedResult.meta : {
+        hasRateFactor: frames.some(f => f.rateFactor !== null && f.rateFactor !== undefined),
+        hasBufferFill: frames.some(f => f.bufferFill !== null && f.bufferFill !== undefined),
+        hasBufferFillFinal: frames.some(f => f.bufferFillFinal !== null && f.bufferFillFinal !== undefined),
+        hasPsnr: frames.some(f => f.yuvPsnr !== null && f.yuvPsnr !== undefined),
+        hasSsim: frames.some(f => f.ssim !== null && f.ssim !== undefined)
+      };
+
+      if (!frames || frames.length === 0) {
+        showToast('未检测到有效的编码帧日志行，请检查文件格式');
+        return;
+      }
+
+      state.frames = frames;
+      state.pocMap = new Map();
+      state.scenecuts = [];
+      state.currentScenecutIdx = -1;
+      state.selectedEnc = null;
+      state.hasRateFactor = Boolean(meta.hasRateFactor);
+      state.hasBufferFill = Boolean(meta.hasBufferFill);
+      state.hasBufferFillFinal = Boolean(meta.hasBufferFillFinal);
+      state.hasPsnr = Boolean(meta.hasPsnr);
+      state.hasSsim = Boolean(meta.hasSsim);
+
+      let maxLayer = 0;
+      let minBits = Infinity;
+      let maxBits = 0;
+      let sumBits = 0, sumQP = 0;
+      let sumPSNR = 0, countPSNR = 0;
+      let sumSSIM = 0, countSSIM = 0;
+      let countI = 0, countP = 0, countB = 0, countb = 0;
+
+      frames.forEach(f => {
+        if (!state.pocMap.has(f.poc)) {
+          state.pocMap.set(f.poc, []);
+        }
+        state.pocMap.get(f.poc).push(f);
+
+        if (f.scenecut === 1) {
+          state.scenecuts.push(f.idx);
+        }
+        if (f.layerId > maxLayer) maxLayer = f.layerId;
+        if (f.bits < minBits) minBits = f.bits;
+        if (f.bits > maxBits) maxBits = f.bits;
+
+        sumBits += f.bits;
+        sumQP += f.qp;
+
+        if (state.hasPsnr && f.yuvPsnr !== null && Number.isFinite(f.yuvPsnr)) {
+          sumPSNR += f.yuvPsnr;
+          countPSNR++;
+        }
+        if (state.hasSsim && f.ssim !== null && Number.isFinite(f.ssim)) {
+          sumSSIM += f.ssim;
+          countSSIM++;
+        }
+
+        if (f.shortType === 'I') countI++;
+        else if (f.shortType === 'P') countP++;
+        else if (f.shortType === 'B') countB++;
+        else if (f.shortType === 'b') countb++;
+      });
+
+      state.maxLayer = Math.max(maxLayer, 1);
+      state.minBits = Math.max(minBits, 1);
+      state.maxBits = Math.max(maxBits, 1000);
+
+      els.datasetBadge.textContent = `${isFullFile ? '完整日志' : '示例内置'} ${frames.length} 帧 (Enc 0–${frames[frames.length - 1].encOrder})`;
+      els.datasetBadge.className = isFullFile
+        ? 'px-2 py-0.5 text-[11px] font-mono font-semibold rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+        : 'px-2 py-0.5 text-[11px] font-mono font-semibold rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
+      els.fileNameSubtitle.textContent = `${sourceLabel} • 共 ${frames.length} 帧 • 检测到 ${state.scenecuts.length} 处 Scenecut`;
+
+      els.statTotalFrames.textContent = frames.length;
+      els.statCountI.textContent = countI;
+      els.statCountP.textContent = countP;
+      els.statCountB.textContent = countB;
+      els.statCountb.textContent = countb;
+      els.statAvgBits.textContent = Math.round(sumBits / frames.length).toLocaleString() + ' bits';
+      els.statAvgQP.textContent = (sumQP / frames.length).toFixed(2);
+
+      if (state.hasPsnr && countPSNR > 0) {
+        els.statPsnrWrap.classList.remove('hidden');
+        els.statAvgPSNR.textContent = (sumPSNR / countPSNR).toFixed(3) + ' dB';
+      } else {
+        els.statPsnrWrap.classList.add('hidden');
+        els.statAvgPSNR.textContent = '-';
+      }
+
+      if (state.hasSsim && countSSIM > 0) {
+        els.statSsimWrap.classList.remove('hidden');
+        els.statAvgSSIM.textContent = (sumSSIM / countSSIM).toFixed(6);
+      } else {
+        els.statSsimWrap.classList.add('hidden');
+        els.statAvgSSIM.textContent = '-';
+      }
+
+      syncMinimapMetricOptions();
+      updateScenecutCounter();
+      renderLaneHeaders();
+      updateCanvasDimensions();
+      drawMinimap();
+      renderVisibleViewport(true);
+    }
+
+    /**
+     * 更新 Scenecut 计数器显示
+     */
+    function updateScenecutCounter() {
+      const total = state.scenecuts.length;
+      const cur = state.currentScenecutIdx >= 0 ? state.currentScenecutIdx + 1 : 0;
+      els.scenecutCounter.innerHTML = `<span class="text-rose-400">⚡</span> SC: ${cur}/${total}`;
+    }
+
+    /**
+     * 计算帧节点在 Y 轴上的泳道中心坐标
+     */
+    function getLaneGeometry() {
+      const containerHeight = els.timelineViewport.clientHeight || 560;
+      const totalLanes = state.maxLayer + 1;
+      const topPadding = 34;
+      const bottomPadding = 16;
+      const usableHeight = Math.max(containerHeight - topPadding - bottomPadding, 320);
+      const laneHeight = usableHeight / totalLanes;
+
+      return {
+        containerHeight,
+        totalLanes,
+        topPadding,
+        laneHeight,
+        getCenterY: (layerId) => topPadding + (layerId + 0.5) * laneHeight
+      };
+    }
+
+    /**
+     * 渲染左侧固定的 Temporal Sub Layer 泳道标题栏
+     */
+    function renderLaneHeaders() {
+      const { totalLanes, topPadding, laneHeight } = getLaneGeometry();
+      let html = `<div style="height:${topPadding}px" class="border-b border-slate-800/80 px-3 flex items-center text-[10px] font-mono uppercase tracking-wider text-slate-500 bg-slate-900/50">Hierarchy Layer</div>`;
+
+      for (let layer = 0; layer < totalLanes; layer++) {
+        let title = `Layer ${layer}`;
+        let desc = '';
+        let badgeColor = 'text-slate-300 bg-slate-800 border-slate-700';
+
+        if (layer === 0) {
+          title = 'Layer 0 (基础层)';
+          desc = totalLanes === 2 ? 'I / P / 参考 B-Slices' : 'I / P-Slices';
+          badgeColor = 'text-cyan-300 bg-cyan-950/70 border-cyan-500/30';
+        } else if (layer === totalLanes - 1) {
+          title = `Layer ${layer} (最高层)`;
+          desc = '非参考 b-Slices';
+          badgeColor = 'text-violet-300 bg-violet-950/70 border-violet-500/30';
+        } else {
+          title = `Layer ${layer} (增强层)`;
+          desc = '参考 B / 非参考 b-Slices';
+          badgeColor = 'text-emerald-300 bg-emerald-950/70 border-emerald-500/30';
+        }
+
+        html += `
+          <div style="height:${laneHeight}px" class="px-3 border-b border-slate-800/70 flex flex-col justify-center bg-gradient-to-r from-slate-900/60 to-transparent">
+            <div class="flex items-center justify-between gap-1">
+              <span class="px-1.5 py-0.5 rounded text-[11px] font-mono font-bold border ${badgeColor}">${title}</span>
+              <span class="text-[10px] font-mono text-slate-500">TID=${layer}</span>
+            </div>
+            <p class="text-[10px] text-slate-400 mt-1 truncate">${desc}</p>
+          </div>
+        `;
+      }
+
+      els.laneHeaders.innerHTML = html;
+    }
+
+    /**
+     * 根据 Bits 大小及当前缩放模式计算帧卡片的尺寸 (width, height)
+     */
+    function computeCardSize(bits) {
+      const minW = 128;
+      const maxW = Math.min(state.spacing - 10, 210);
+      const minH = 88;
+      const maxH = 144;
+
+      if (state.scaleMode === 'uniform' || state.maxBits <= state.minBits) {
+        return { width: Math.max(minW, Math.min(142, maxW)), height: 88 };
+      }
+
+      let ratio = 0;
+      if (state.scaleMode === 'linear') {
+        ratio = (bits - state.minBits) / (state.maxBits - state.minBits);
+      } else if (state.scaleMode === 'log') {
+        const logMin = Math.log(state.minBits);
+        const logMax = Math.log(state.maxBits);
+        ratio = (Math.log(Math.max(bits, 1)) - logMin) / Math.max(logMax - logMin, 0.001);
+      } else {
+        const sqrtMin = Math.sqrt(state.minBits);
+        const sqrtMax = Math.sqrt(state.maxBits);
+        ratio = (Math.sqrt(bits) - sqrtMin) / Math.max(sqrtMax - sqrtMin, 0.001);
+      }
+
+      ratio = Math.max(0, Math.min(1, ratio));
+      const width = Math.round(minW + ratio * (Math.max(maxW, minW) - minW));
+      const height = Math.round(minH + ratio * (maxH - minH));
+      return { width, height };
+    }
+
+    /**
+     * 获取帧类型对应的视觉样式主题
+     */
+    function getFrameTheme(frame) {
+      switch (frame.shortType) {
+        case 'I':
+          return {
+            bg: 'bg-gradient-to-br from-amber-950/95 via-amber-900/85 to-orange-950/95',
+            border: 'border-amber-400 border-2',
+            badgeBg: 'bg-amber-400 text-slate-950 font-extrabold',
+            accentText: 'text-amber-300',
+            strokeColor: '#FBBF24'
+          };
+        case 'P':
+          return {
+            bg: 'bg-gradient-to-br from-cyan-950/95 via-sky-900/85 to-slate-900/95',
+            border: 'border-cyan-400/90 border-2',
+            badgeBg: 'bg-cyan-400 text-slate-950 font-extrabold',
+            accentText: 'text-cyan-300',
+            strokeColor: '#38BDF8'
+          };
+        case 'B':
+          return {
+            bg: 'bg-gradient-to-br from-indigo-950/95 via-indigo-900/80 to-slate-900/95',
+            border: 'border-indigo-400/85 border-[1.5px]',
+            badgeBg: 'bg-indigo-400 text-slate-950 font-bold',
+            accentText: 'text-indigo-300',
+            strokeColor: '#818CF8'
+          };
+        case 'b':
+        default:
+          return {
+            bg: 'bg-gradient-to-br from-emerald-950/90 via-teal-950/80 to-slate-900/95',
+            border: 'border-emerald-400/75 border border-dashed',
+            badgeBg: 'bg-emerald-400/90 text-slate-950 font-bold',
+            accentText: 'text-emerald-300',
+            strokeColor: '#34D399'
+          };
+      }
+    }
+
+    /**
+     * 计算帧中心 X 坐标
+     */
+    function getFrameCenterX(idx) {
+      return 84 + idx * state.spacing;
+    }
+
+    function getDisplayFrames() {
+      return state.orderMode === 'poc'
+        ? [...state.frames].sort((a, b) => a.poc - b.poc || a.encOrder - b.encOrder)
+        : state.frames;
+    }
+
+    function getDisplayIndex(frame) {
+      return frame.displayIdx;
+    }
+
+    function refreshDisplayIndices() {
+      getDisplayFrames().forEach((frame, index) => { frame.displayIdx = index; });
+    }
+
+    /**
+     * 更新虚拟滚动总画布宽度
+     */
+    function updateCanvasDimensions() {
+      refreshDisplayIndices();
+      const totalWidth = Math.max(state.frames.length * state.spacing + 180, els.timelineViewport.clientWidth);
+      els.timelineCanvas.style.width = `${totalWidth}px`;
+      els.connectionsSvg.setAttribute('width', totalWidth);
+      els.connectionsSvg.setAttribute('height', els.timelineViewport.clientHeight || 560);
+    }
+
+    /**
+     * 查找某帧参考 POC 对应的最近前置已编码帧
+     */
+    function findRefFrameByPoc(currentFrame, targetPoc) {
+      const candidates = state.pocMap.get(targetPoc);
+      if (!candidates || candidates.length === 0) return null;
+      let best = null;
+      for (const c of candidates) {
+        if (c.idx < currentFrame.idx) {
+          best = c;
+        }
+      }
+      return best || candidates[0];
+    }
+
+    /**
+     * 核心虚拟化渲染函数
+     */
+    function renderVisibleViewport(force = false) {
+      if (state.frames.length === 0) return;
+
+      const viewport = els.timelineViewport;
+      const scrollLeft = viewport.scrollLeft;
+      const viewWidth = viewport.clientWidth;
+      const bufferPx = 450;
+
+      const startIdx = Math.max(0, Math.floor((scrollLeft - bufferPx) / state.spacing));
+      const endIdx = Math.min(state.frames.length - 1, Math.ceil((scrollLeft + viewWidth + bufferPx) / state.spacing));
+      const displayFrames = getDisplayFrames();
+
+      const laneGeo = getLaneGeometry();
+
+      let svgHtml = `
+        <defs>
+          <marker id="arrowOrder" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="rgba(148, 163, 184, 0.55)" />
+          </marker>
+          <marker id="arrowL0" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#38BDF8" />
+          </marker>
+          <marker id="arrowL1" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#F472B6" />
+          </marker>
+        </defs>
+      `;
+
+      for (let l = 0; l < laneGeo.totalLanes; l++) {
+        const y = laneGeo.getCenterY(l);
+        svgHtml += `<line x1="${Math.max(0, scrollLeft - 100)}" y1="${y}" x2="${scrollLeft + viewWidth + 100}" y2="${y}" stroke="rgba(51, 65, 85, 0.35)" stroke-width="1" stroke-dasharray="4 4" />`;
+      }
+
+      if (state.showOrderLines) {
+        for (let i = 0; i < state.frames.length - 1; i++) {
+          const f1 = state.frames[i];
+          const f2 = state.frames[i + 1];
+          const x1 = getFrameCenterX(getDisplayIndex(f1));
+          const y1 = laneGeo.getCenterY(f1.layerId);
+          const x2 = getFrameCenterX(getDisplayIndex(f2));
+          const y2 = laneGeo.getCenterY(f2.layerId);
+          if (Math.max(x1, x2) < scrollLeft - bufferPx || Math.min(x1, x2) > scrollLeft + viewWidth + bufferPx) continue;
+
+          const isHighlighted = (state.hoveredEnc === f1.encOrder || state.hoveredEnc === f2.encOrder || state.selectedEnc === f1.encOrder || state.selectedEnc === f2.encOrder);
+          const isScenecutBreak = f2.scenecut === 1;
+
+          if (isScenecutBreak) {
+            svgHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="rgba(244, 63, 94, 0.55)" stroke-width="1.5" stroke-dasharray="4 4" />`;
+          } else {
+            const cpx1 = x1 + (x2 - x1) * 0.45;
+            const cpx2 = x2 - (x2 - x1) * 0.45;
+            const stroke = isHighlighted ? '#D0D0D0' : 'rgba(148, 163, 184, 0.32)';
+            const width = isHighlighted ? '2.4' : '1.4';
+            svgHtml += `<path d="M ${x1} ${y1} C ${cpx1} ${y1}, ${cpx2} ${y2}, ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="${width}" />`;
+          }
+        }
+      }
+
+      const activeFocusEnc = state.hoveredEnc !== null ? state.hoveredEnc : state.selectedEnc;
+      for (let i = startIdx; i <= endIdx; i++) {
+        const f = displayFrames[i];
+        const isFocusFrame = (activeFocusEnc === f.encOrder);
+        if (!state.showRefLines && !isFocusFrame) continue;
+
+        const x2 = getFrameCenterX(getDisplayIndex(f));
+        const y2 = laneGeo.getCenterY(f.layerId);
+
+        f.list0.forEach((refPoc, rIdx) => {
+          const refFrame = findRefFrameByPoc(f, refPoc);
+          if (!refFrame) return;
+          const x1 = getFrameCenterX(getDisplayIndex(refFrame));
+          const y1 = laneGeo.getCenterY(refFrame.layerId);
+          const arcOffset = -28 - rIdx * 14;
+          const midX = (x1 + x2) / 2;
+          const midY = Math.min(y1, y2) + arcOffset;
+          const opacity = isFocusFrame ? '0.95' : '0.28';
+          const sw = isFocusFrame ? '2.2' : '1.1';
+          svgHtml += `<path d="M ${x1} ${y1} Q ${midX} ${midY} ${x2} ${y2}" fill="none" stroke="rgba(56, 189, 248, ${opacity})" stroke-width="${sw}" ${isFocusFrame ? 'marker-end="url(#arrowL0)"' : ''} />`;
+        });
+
+        f.list1.forEach((refPoc, rIdx) => {
+          const refFrame = findRefFrameByPoc(f, refPoc);
+          if (!refFrame) return;
+          const x1 = getFrameCenterX(getDisplayIndex(refFrame));
+          const y1 = laneGeo.getCenterY(refFrame.layerId);
+          const arcOffset = 28 + rIdx * 14;
+          const midX = (x1 + x2) / 2;
+          const midY = Math.max(y1, y2) + arcOffset;
+          const opacity = isFocusFrame ? '0.95' : '0.28';
+          const sw = isFocusFrame ? '2.2' : '1.1';
+          svgHtml += `<path d="M ${x1} ${y1} Q ${midX} ${midY} ${x2} ${y2}" fill="none" stroke="rgba(244, 114, 182, ${opacity})" stroke-width="${sw}" ${isFocusFrame ? 'marker-end="url(#arrowL1)"' : ''} />`;
+        });
+      }
+
+      els.connectionsSvg.innerHTML = svgHtml;
+
+      let scenecutHtml = '';
+      for (let i = startIdx; i <= endIdx; i++) {
+        const f = displayFrames[i];
+        if (f.scenecut === 1) {
+          const lineX = getFrameCenterX(getDisplayIndex(f)) - state.spacing * 0.5;
+          scenecutHtml += `
+            <div style="left:${lineX}px" class="scenecut-line absolute top-0 bottom-0 w-0.5 bg-gradient-to-b from-rose-500 via-rose-500 to-rose-500/40 shadow-[0_0_14px_rgba(244,63,94,0.85)]">
+              <div class="sticky top-1 -translate-x-1/2 px-2 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] font-bold tracking-wider whitespace-nowrap shadow-lg border border-rose-300/60 flex items-center gap-1">
+                <span>⚡ SCENECUT</span>
+                <span class="opacity-85">Enc#${f.encOrder}</span>
+              </div>
+            </div>
+          `;
+        }
+      }
+      els.scenecutLayer.innerHTML = scenecutHtml;
+
+      let cardsHtml = '';
+      for (let i = startIdx; i <= endIdx; i++) {
+        const f = displayFrames[i];
+        const cx = getFrameCenterX(getDisplayIndex(f));
+        const cy = laneGeo.getCenterY(f.layerId);
+        const { width, height } = computeCardSize(f.bits);
+        const theme = getFrameTheme(f);
+
+        const isDimmed = state.filterType !== 'ALL' && state.filterType !== f.shortType;
+        const isSelected = state.selectedEnc === f.encOrder;
+        const bitsFormatted = f.bits.toLocaleString();
+
+        const ssimRowHtml = (state.hasSsim && f.ssim !== null && Number.isFinite(f.ssim)) ? `
+          <div class="col-span-2 flex items-center justify-between">
+            <span class="text-slate-400">SSIM</span>
+            <span class="text-emerald-300 font-semibold">${f.ssim.toFixed(6)}</span>
+          </div>
+        ` : '';
+
+        const psnrRowHtml = (state.hasPsnr && f.yuvPsnr !== null && Number.isFinite(f.yuvPsnr)) ? `
+          <div class="col-span-2 flex items-center justify-between">
+            <span class="text-slate-400">YUV-PSNR</span>
+            <span class="text-sky-300 font-semibold">${f.yuvPsnr.toFixed(3)} dB</span>
+          </div>
+        ` : '';
+
+        cardsHtml += `
+          <div
+            data-enc="${f.encOrder}"
+            style="left:${cx}px; top:${cy}px; width:${width}px; height:${height}px; transform: translate(-50%, -50%);"
+            class="frame-card absolute rounded-lg ${theme.bg} ${theme.border} ${isSelected ? 'selected-frame' : ''} ${isDimmed ? 'opacity-20' : 'opacity-100'} shadow-lg px-2 py-1.5 flex flex-col justify-between cursor-pointer overflow-hidden backdrop-blur-sm"
+          >
+            <div class="flex items-center justify-between gap-1 leading-none">
+              <div class="flex items-center gap-1">
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono ${theme.badgeBg}">${f.shortType}</span>
+                <span class="text-[9px] font-mono text-slate-300/90 font-semibold">L${f.layerId}</span>
+              </div>
+              <div class="text-[9px] font-mono text-slate-300 truncate">
+                <span class="text-slate-400">E:</span><b class="text-white">${f.encOrder}</b>
+                <span class="text-slate-400 ml-0.5">P:</span><b class="${theme.accentText}">${f.poc}</b>
+              </div>
+            </div>
+
+            <div class="my-0.5 flex items-baseline justify-between border-y border-white/10 py-0.5">
+              <span class="text-[9px] font-mono text-slate-400">Bits</span>
+              <span class="text-[11px] font-mono font-bold text-white tracking-tight">${bitsFormatted}</span>
+            </div>
+
+            <div class="grid grid-cols-2 gap-x-0.5 gap-y-0.5 text-[9px] font-mono leading-tight">
+              <div class="col-span-2 flex items-center justify-between">
+                <span class="text-slate-400">QP</span>
+                <span class="text-amber-300 font-semibold">${f.qp.toFixed(2)}</span>
+              </div>
+              ${ssimRowHtml}
+              ${psnrRowHtml}
+            </div>
+          </div>
+        `;
+      }
+
+      els.framesLayer.innerHTML = cardsHtml;
+
+      updateMinimapViewportBox();
+      els.viewportRangeText.textContent = state.orderMode === 'poc'
+        ? `POC ${displayFrames[startIdx]?.poc ?? 0} – ${displayFrames[endIdx]?.poc ?? 0}`
+        : `Enc ${startIdx} – ${endIdx}`;
+    }
+
+    /**
+     * 绘制底部全序列 Minimap
+     */
+    function drawMinimap() {
+      const canvas = els.minimapCanvas;
+      const container = els.minimapContainer;
+      if (!canvas || !container || state.frames.length === 0) return;
+
+      syncMinimapMetricOptions();
+
+      const dpr = window.devicePixelRatio || 1;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (!w || !h) return;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const displayFrames = getDisplayFrames();
+      const n = displayFrames.length;
+      const metric = state.minimapMetric || 'bits';
+      const expanded = state.minimapExpanded;
+      const axisW = expanded ? 78 : 0;
+      const plotW = Math.max(1, w - axisW);
+      const zoom = expanded ? Math.max(1, state.minimapZoom || 1) : 1;
+      const visibleCount = Math.max(1, Math.ceil(n / zoom));
+      const start = Math.max(0, Math.min(n - visibleCount, Math.floor(state.minimapOffset || 0)));
+      const end = Math.min(n, start + visibleCount);
+      const shown = displayFrames.slice(start, end);
+      const barW = Math.max(0.8, plotW / Math.max(1, shown.length));
+
+      const rawValues = displayFrames.map(f => {
+        if (metric === 'psnr') return Number(f.yuvPsnr);
+        if (metric === 'ssim') return Number(f.ssimDb);
+        return Number(f.bits);
+      });
+      const finiteValues = rawValues.filter(v => Number.isFinite(v) && v >= 0);
+      const dataMax = Math.max(1, ...(finiteValues.length ? finiteValues : [1]));
+      const dataMin = finiteValues.length ? Math.min(...finiteValues) : 0;
+      const axisMin = metric === 'bits' ? 0 : dataMin * 0.995;
+      const axisMax = Math.max(axisMin + 1e-9, dataMax);
+      const axisRange = axisMax - axisMin;
+      const plotTop = expanded ? 18 : 4;
+      const plotBottom = h - (expanded ? 22 : 4);
+      const plotH = Math.max(1, plotBottom - plotTop);
+
+      if (expanded) {
+        ctx.fillStyle = '#CBD5E1';
+        ctx.font = '11px Inter, ui-sans-serif, system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        const tickCount = 8;
+        for (let t = 0; t <= tickCount; t++) {
+          const val = axisMin + axisRange * t / tickCount;
+          const y = plotBottom - (t / tickCount) * plotH;
+          ctx.strokeStyle = 'rgba(148,163,184,0.20)';
+          ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(axisW, y); ctx.lineTo(w, y); ctx.stroke();
+          let label;
+          if (metric === 'psnr') label = `${val.toFixed(1)}`;
+          else if (metric === 'ssim') label = (1 - Math.pow(10, -val / 10)).toFixed(6);
+          else label = Math.round(val).toLocaleString();
+          ctx.fillText(label, axisW - 7, y + 4);
+        }
+      }
+
+      for (let i = 0; i < shown.length; i++) {
+        const f = shown[i];
+        const originalIndex = start + i;
+        const x = axisW + (i / shown.length) * plotW;
+        const raw = rawValues[originalIndex];
+        const value = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+        const normalized = Math.max(0, Math.min(1, (value - axisMin) / axisRange));
+        const normH = normalized > 0 ? Math.max(1, normalized * plotH) : 0;
+        if (f.shortType === 'I') ctx.fillStyle = '#FBBF24';
+        else if (f.shortType === 'P') ctx.fillStyle = '#38BDF8';
+        else if (f.shortType === 'B') ctx.fillStyle = '#818CF8';
+        else ctx.fillStyle = '#34D399';
+        ctx.fillRect(x, plotBottom - normH, Math.max(barW - 0.3, 0.8), normH);
+        if (f.scenecut === 1) {
+          ctx.fillStyle = '#F43F5E';
+          ctx.fillRect(Math.max(axisW, x - 1), plotTop, 2, plotH);
+        }
+      }
+
+      if (els.minimapMetricSelect) els.minimapMetricSelect.value = metric;
+
+      // 展开态下，滚动/缩放/平移后立即刷新鼠标所在位置的帧标签
+      if (state.minimapExpanded && lastMinimapPointer) {
+        updateMinimapTooltip(lastMinimapPointer);
+      }
+    }
+
+    /**
+     * 同步更新 Minimap 蓝色视口指示框位置
+     */
+    function updateMinimapViewportBox() {
+      if (state.minimapExpanded) {
+        els.minimapViewportBox.style.display = 'none';
+        return;
+      }
+      els.minimapViewportBox.style.display = '';
+      const totalW = els.timelineCanvas.offsetWidth || 1;
+      const scrollLeft = els.timelineViewport.scrollLeft;
+      const viewW = els.timelineViewport.clientWidth;
+
+      const leftPct = Math.max(0, Math.min(100, (scrollLeft / totalW) * 100));
+      const widthPct = Math.max(2, Math.min(100 - leftPct, (viewW / totalW) * 100));
+
+      els.minimapViewportBox.style.left = `${leftPct}%`;
+      els.minimapViewportBox.style.width = `${widthPct}%`;
+    }
+
+    /**
+     * 根据指针坐标更新展开态 MiniMap 浮窗标签
+     */
+    function updateMinimapTooltip(e) {
+      if (!state.minimapExpanded || !state.frames.length || !e) {
+        if (!state.minimapExpanded) els.minimapTooltip.classList.add('hidden');
+        return;
+      }
+      const rect = els.minimapContainer.getBoundingClientRect();
+      if (
+        e.clientX < rect.left || e.clientX > rect.right ||
+        e.clientY < rect.top || e.clientY > rect.bottom
+      ) {
+        if (!minimapTooltipPinned) els.minimapTooltip.classList.add('hidden');
+        return;
+      }
+
+      const axisW = 78;
+      const ratio = Math.max(0, Math.min(0.999999, (e.clientX - rect.left - axisW) / Math.max(1, rect.width - axisW)));
+      const displayFrames = getDisplayFrames();
+      const visibleCount = Math.max(1, Math.ceil(displayFrames.length / Math.max(1, state.minimapZoom || 1)));
+      const index = Math.min(displayFrames.length - 1, Math.max(0, Math.floor((state.minimapOffset || 0) + ratio * visibleCount)));
+      const f = displayFrames[index];
+      if (!f) return;
+
+      const theme = getFrameTheme(f);
+      const fmt = (v, digits = 3) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v).toFixed(digits) : null;
+      const refs = (list, emptyText) => list?.length ? list.map(p => `POC ${p}`).join(', ') : emptyText;
+      const l0 = refs(f.list0, '无 (Intra)');
+      const l1 = refs(f.list1, f.list0?.length ? '无 (单向预测)' : '无 (Intra)');
+
+      const psnrVal = state.hasPsnr ? fmt(f.yuvPsnr, 3) : null;
+      const ssimVal = state.hasSsim ? fmt(f.ssim, 6) : null;
+      const rfVal = state.hasRateFactor ? fmt(f.rateFactor, 3) : null;
+
+      els.minimapTooltip.innerHTML = `
+        <div class="flex items-center flex-wrap gap-x-2 gap-y-1 mb-1.5 pb-1.5 border-b border-slate-700">
+          <span class="px-1.5 py-0.5 rounded bg-slate-800 ${theme.accentText} font-mono font-bold">${f.shortType}</span>
+          <span class="text-slate-300 font-mono">L${f.layerId}</span>
+          <span class="font-mono">Enc #${f.encOrder} · POC #<span class="${theme.accentText} font-bold">${f.poc}</span></span>
+          ${minimapTooltipPinned ? '<span class="text-amber-300 font-semibold">已锁定</span>' : ''}
+        </div>
+        <div class="grid grid-cols-2 gap-x-5 gap-y-1 font-mono">
+          <div class="col-span-2"><span class="text-slate-400">Bits:</span> <b class="text-white">${Number(f.bits).toLocaleString()}</b></div>
+          ${psnrVal !== null ? `<div class="col-span-2"><span class="text-slate-400">YUV-PSNR:</span> <b class="text-sky-300">${psnrVal} dB</b></div>` : ''}
+          ${ssimVal !== null ? `<div class="col-span-2"><span class="text-slate-400">SSIM:</span> <b class="text-emerald-300">${ssimVal}</b></div>` : ''}
+          <div class="col-span-2"><span class="text-slate-400">QP:</span> <b class="text-amber-300">${fmt(f.qp, 2) ?? 'N/A'}</b></div>
+          ${rfVal !== null ? `<div class="col-span-2"><span class="text-slate-400">RateFactor:</span> <b class="text-violet-300">${rfVal}</b></div>` : ''}
+          <div class="col-span-2 break-words"><span class="text-slate-400">List0:</span> ${l0}</div>
+          <div class="col-span-2 break-words"><span class="text-slate-400">List1:</span> ${l1}</div>
+        </div>`;
+      els.minimapTooltip.classList.remove('hidden');
+      const tipLeft = Math.max(4, Math.min(rect.width - els.minimapTooltip.offsetWidth - 4, e.clientX - rect.left + 12));
+      const tipTop = Math.max(4, Math.min(rect.height - els.minimapTooltip.offsetHeight - 4, e.clientY - rect.top - els.minimapTooltip.offsetHeight - 8));
+      els.minimapTooltip.style.left = `${tipLeft}px`;
+      els.minimapTooltip.style.top = `${tipTop}px`;
+    }
+
+    /**
+     * 打开右侧详情抽屉并展示选中帧的深度编码参数
+     */
+    function openFrameDetail(encOrder) {
+      const frame = state.frames.find(f => f.encOrder === encOrder);
+      if (!frame) return;
+
+      state.selectedEnc = encOrder;
+      renderVisibleViewport(true);
+
+      const theme = getFrameTheme(frame);
+      els.drawerTypeBadge.textContent = frame.sliceRaw;
+      els.drawerTypeBadge.className = `px-2 py-0.5 rounded text-xs font-mono font-bold ${theme.badgeBg}`;
+      els.drawerTitle.textContent = `Enc #${frame.encOrder} • POC #${frame.poc}`;
+
+      const l0Str = frame.list0.length > 0 ? frame.list0.map(p => `POC ${p}`).join(', ') : '无 (Intra)';
+      const l1Str = frame.list1.length > 0 ? frame.list1.map(p => `POC ${p}`).join(', ') : frame.list0.length > 0 ? '无 (单向预测)' : '无 (Intra)';
+
+      const rateControlItems = [
+        `<div><span class="text-slate-400">Bits:</span> <b class="text-white">${frame.bits.toLocaleString()}</b></div>`,
+        `<div><span class="text-slate-400">QP:</span> <b class="text-amber-300">${frame.qp.toFixed(2)}</b></div>`
+      ];
+      rateControlItems.push(`<div><span class="text-slate-400">编码器 Latency:</span> <b class="text-slate-200">${frame.latency} 帧</b></div>`);
+      if (state.hasRateFactor && frame.rateFactor !== null && Number.isFinite(frame.rateFactor)) {
+        rateControlItems.push(`<div><span class="text-slate-400">RateFactor:</span> <b class="text-violet-300">${frame.rateFactor.toFixed(3)}</b></div>`);
+      }
+      if (state.hasBufferFill && frame.bufferFill !== null && Number.isFinite(frame.bufferFill)) {
+        rateControlItems.push(`<div class="col-span-2"><span class="text-slate-400">VBV BufferFill:</span> <b class="text-slate-200">${frame.bufferFill.toLocaleString()}</b></div>`);
+      }
+      if (state.hasBufferFillFinal && frame.bufferFillFinal !== null && Number.isFinite(frame.bufferFillFinal)) {
+        rateControlItems.push(`<div class="col-span-2"><span class="text-slate-400">VBV BufferFill Final:</span> <b class="text-slate-200">${frame.bufferFillFinal.toLocaleString()}</b></div>`);
+      }
+
+      const qualityItems = [];
+      if (state.hasPsnr) {
+        if (frame.yuvPsnr !== null && Number.isFinite(frame.yuvPsnr)) {
+          qualityItems.push(`<div><span class="text-slate-400">YUV PSNR:</span> <b class="text-sky-300">${frame.yuvPsnr.toFixed(3)} dB</b></div>`);
+        }
+        if (frame.yPsnr !== null && Number.isFinite(frame.yPsnr)) {
+          qualityItems.push(`<div><span class="text-slate-400">Y PSNR:</span> <b class="text-slate-200">${frame.yPsnr.toFixed(3)} dB</b></div>`);
+        }
+        if (frame.uPsnr !== null && Number.isFinite(frame.uPsnr)) {
+          qualityItems.push(`<div><span class="text-slate-400">U PSNR:</span> <b class="text-slate-200">${frame.uPsnr.toFixed(3)} dB</b></div>`);
+        }
+        if (frame.vPsnr !== null && Number.isFinite(frame.vPsnr)) {
+          qualityItems.push(`<div><span class="text-slate-400">V PSNR:</span> <b class="text-slate-200">${frame.vPsnr.toFixed(3)} dB</b></div>`);
+        }
+      }
+      if (state.hasSsim) {
+        if (frame.ssim !== null && Number.isFinite(frame.ssim)) {
+          qualityItems.push(`<div><span class="text-slate-400">SSIM 原始:</span> <b class="text-emerald-300">${frame.ssim.toFixed(6)}</b></div>`);
+        }
+        if (frame.ssimDb !== null && Number.isFinite(frame.ssimDb)) {
+          qualityItems.push(`<div><span class="text-slate-400">SSIM (dB):</span> <b class="text-slate-200">${frame.ssimDb.toFixed(3)} dB</b></div>`);
+        }
+      }
+
+      const qualityTitleParts = [];
+      if (state.hasPsnr) qualityTitleParts.push('PSNR');
+      if (state.hasSsim) qualityTitleParts.push('SSIM');
+      const qualityCardHtml = qualityItems.length > 0 ? `
+        <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-3 space-y-2">
+          <div class="text-[11px] font-semibold text-slate-300 border-b border-slate-800 pb-1">客观画质评估 (${qualityTitleParts.join(' & ')})</div>
+          <div class="grid grid-cols-2 gap-2 font-mono text-[11px]">
+            ${qualityItems.join('')}
+          </div>
+        </div>
+      ` : '';
+
+      const getCodingCategory = (name) => name.startsWith('Inter ') ? 'Inter'
+        : name.startsWith('Skip ') ? 'Skip'
+        : name.startsWith('Merge ') ? 'Merge'
+        : name.startsWith('Intra ') ? 'Intra'
+        : name === '4x4' ? '4x4' : 'Other';
+      const getCodingColor = (category) => ({
+        Inter: '#06b6d4', Skip: '#10b981', Merge: '#6366f1',
+        Intra: '#f59e0b', '4x4': '#ef4444', Other: '#64748b'
+      })[category] || '#64748b';
+      const codingEntries = Object.entries(frame.codingStats || {});
+      const codingGroups = new Map();
+      codingEntries.forEach(([name, stat]) => {
+        const category = getCodingCategory(name);
+        const value = Math.max(0, Number(stat.value) || 0);
+        codingGroups.set(category, (codingGroups.get(category) || 0) + value);
+      });
+      const codingGroupsHtml = [...codingGroups.entries()].map(([category, percentage]) => {
+        const color = getCodingColor(category);
+        return percentage > 0
+          ? `<div class="h-full shrink-0" style="width:${percentage}%;background-color:${color}" title="${category}: ${percentage.toFixed(2)}%"></div>`
+          : '';
+      }).join('');
+
+      els.drawerContent.innerHTML = `
+        <div class="grid grid-cols-2 gap-2">
+          <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-[10px] text-slate-400">Temporal Sub Layer</div>
+            <div class="text-sm font-mono font-bold text-white mt-0.5">Layer ${frame.layerId}</div>
+          </div>
+          <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-[10px] text-slate-400">Scenecut 场景切换</div>
+            <div class="text-sm font-mono font-bold mt-0.5 ${frame.scenecut === 1 ? 'text-rose-400' : 'text-slate-300'}">
+              ${frame.scenecut === 1 ? '⚡ 1 (触发新GOP)' : '0 (连续场景)'}
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-3 space-y-2">
+          <div class="text-[11px] font-semibold text-slate-300 border-b border-slate-800 pb-1">码率与量化控制</div>
+          <div class="grid grid-cols-2 gap-2 font-mono text-[11px]">
+            ${rateControlItems.join('')}
+          </div>
+        </div>
+
+        ${qualityCardHtml}
+
+        <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-3 space-y-2">
+          <div class="text-[11px] font-semibold text-slate-300 border-b border-slate-800 pb-1">双向参考列表</div>
+          <div class="space-y-1.5 font-mono text-[11px]">
+            <div><span class="text-sky-400 font-semibold">List 0 (前向):</span> <span class="text-slate-200">${l0Str}</span></div>
+            <div><span class="text-pink-400 font-semibold">List 1 (后向):</span> <span class="text-slate-200">${l1Str}</span></div>
+          </div>
+        </div>
+        ${Object.keys(frame.codingStats || {}).length ? `
+          <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-3 space-y-2">
+            <div class="text-[11px] font-semibold text-slate-300 border-b border-slate-800 pb-1">CU 编码分布统计</div>
+            <div class="h-2.5 w-full rounded-full bg-slate-800/90 overflow-hidden flex mb-2" title="CU 编码分布（合计 100%）">
+              ${codingGroupsHtml}
+            </div>
+            <div class="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[10px]">
+              ${Object.entries(frame.codingStats).map(([name, stat]) => {
+                if (Number(stat.value) > 0) {
+                  const color = name.startsWith('Inter ') ? '#06b6d4'
+                    : name.startsWith('Skip ') ? '#10b981'
+                    : name.startsWith('Merge ') ? '#6366f1'
+                    : name.startsWith('Intra ') ? '#f59e0b'
+                    : name === '4x4' ? '#ef4444' : '#64748b';
+                  const percentage = Math.max(0, Math.min(100, Number(stat.value) || 0));
+                  return `
+                    <div class="flex flex-col gap-1 min-w-0 py-0.5">
+                      <div class="flex items-center justify-between gap-2 min-w-0">
+                        <span class="text-slate-400 truncate" title="${name}">${name}</span>
+                        <b class="shrink-0" style="color:${color}">${stat.raw || '-'}</b>
+                      </div>
+                      <div class="h-1.5 rounded-full bg-slate-800/90 overflow-hidden">
+                        <div class="h-full rounded-full" style="width:${percentage}%;background-color:${color}"></div>
+                      </div>
+                    </div>
+                  `;
+                }
+                return '';
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+      `;
+
+      els.detailDrawer.classList.remove('hidden');
+    }
+
+    /**
+     * 平滑滚动定位到指定索引的帧
+     */
+    function scrollToFrameIndex(idx, highlight = true) {
+      if (idx < 0 || idx >= state.frames.length) return;
+      const targetFrame = state.frames[idx];
+      const targetX = getFrameCenterX(getDisplayIndex(targetFrame)) - els.timelineViewport.clientWidth * 0.42;
+      els.timelineViewport.scrollTo({
+        left: Math.max(0, targetX),
+        behavior: 'smooth'
+      });
+      if (highlight) {
+        openFrameDetail(targetFrame.encOrder);
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 事件绑定与交互初始化
+     * ============================================================================
+     */
+    function bindEvents() {
+      let ticking = false;
+      els.timelineViewport.addEventListener('scroll', () => {
+        if (!ticking) {
+          window.requestAnimationFrame(() => {
+            renderVisibleViewport();
+            ticking = false;
+          });
+          ticking = true;
+        }
+      });
+
+      els.timelineViewport.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          els.timelineViewport.scrollLeft += e.deltaY * 1.15;
+        }
+      }, { passive: false });
+
+      els.timelineViewport.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        state.isDragging = true;
+        state.hasDragged = false;
+        state.dragStartX = e.pageX - els.timelineViewport.offsetLeft;
+        state.dragScrollLeft = els.timelineViewport.scrollLeft;
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!state.isDragging) return;
+        const x = e.pageX - els.timelineViewport.offsetLeft;
+        const walk = (x - state.dragStartX) * 1.25;
+        if (Math.abs(walk) > 4) state.hasDragged = true;
+        els.timelineViewport.scrollLeft = state.dragScrollLeft - walk;
+      });
+
+      window.addEventListener('mouseup', () => {
+        state.isDragging = false;
+      });
+
+      els.framesLayer.addEventListener('mouseover', (e) => {
+        const card = e.target.closest('.frame-card');
+        if (!card) return;
+        const enc = parseInt(card.dataset.enc, 10);
+        if (state.hoveredEnc !== enc) {
+          state.hoveredEnc = enc;
+          renderVisibleViewport();
+        }
+      });
+
+      els.framesLayer.addEventListener('mouseleave', () => {
+        if (state.hoveredEnc !== null) {
+          state.hoveredEnc = null;
+          renderVisibleViewport();
+        }
+      });
+
+      els.framesLayer.addEventListener('click', (e) => {
+        if (state.hasDragged) return;
+        const card = e.target.closest('.frame-card');
+        if (!card) return;
+        const enc = parseInt(card.dataset.enc, 10);
+        openFrameDetail(enc);
+      });
+
+      els.closeDrawerBtn.addEventListener('click', () => {
+        els.detailDrawer.classList.add('hidden');
+        state.selectedEnc = null;
+        renderVisibleViewport();
+      });
+
+      els.orderModeSelect.addEventListener('change', (e) => {
+        const oldCenterIdx = Math.max(0, Math.min(state.frames.length - 1,
+          Math.round((els.timelineViewport.scrollLeft + els.timelineViewport.clientWidth / 2 - 84) / state.spacing)));
+        const centerFrame = getDisplayFrames()[oldCenterIdx];
+        state.orderMode = e.target.value;
+        refreshDisplayIndices();
+        updateCanvasDimensions();
+        const newCenterIdx = centerFrame ? getDisplayIndex(centerFrame) : 0;
+        els.timelineViewport.scrollLeft = Math.max(0, getFrameCenterX(newCenterIdx) - els.timelineViewport.clientWidth / 2);
+        drawMinimap();
+        renderVisibleViewport(true);
+        els.fileNameSubtitle.textContent = state.orderMode === 'poc'
+          ? '按 POC（显示顺序）排列'
+          : '按 Encode Order 排列';
+      });
+
+      els.scaleModeSelect.addEventListener('change', (e) => {
+        state.scaleMode = e.target.value;
+        renderVisibleViewport(true);
+      });
+
+      els.spacingSlider.addEventListener('input', (e) => {
+        const centerFrameIdx = Math.round((els.timelineViewport.scrollLeft + els.timelineViewport.clientWidth / 2) / state.spacing);
+        state.spacing = parseInt(e.target.value, 10);
+        els.spacingVal.textContent = `${state.spacing}px`;
+        updateCanvasDimensions();
+        els.timelineViewport.scrollLeft = Math.max(0, centerFrameIdx * state.spacing - els.timelineViewport.clientWidth / 2);
+        renderVisibleViewport(true);
+      });
+
+      els.toggleOrderLines.addEventListener('change', (e) => {
+        state.showOrderLines = e.target.checked;
+        renderVisibleViewport(true);
+      });
+
+      els.toggleRefLines.addEventListener('change', (e) => {
+        state.showRefLines = e.target.checked;
+        renderVisibleViewport(true);
+      });
+
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.filter-btn').forEach(b => {
+            b.classList.remove('bg-slate-700', 'text-white', 'font-semibold');
+          });
+          btn.classList.add('bg-slate-700', 'text-white', 'font-semibold');
+          state.filterType = btn.dataset.filter;
+          renderVisibleViewport(true);
+        });
+      });
+
+      els.prevScenecutBtn.addEventListener('click', () => {
+        if (state.scenecuts.length === 0) {
+          showToast('当前日志中没有检测到 Scenecut 场景切换');
+          return;
+        }
+        state.currentScenecutIdx = (state.currentScenecutIdx - 1 + state.scenecuts.length) % state.scenecuts.length;
+        updateScenecutCounter();
+        const frameIdx = state.scenecuts[state.currentScenecutIdx];
+        scrollToFrameIndex(frameIdx, true);
+        showToast(`已定位至 Scenecut #${state.currentScenecutIdx + 1} (Enc #${state.frames[frameIdx].encOrder})`);
+      });
+
+      els.nextScenecutBtn.addEventListener('click', () => {
+        if (state.scenecuts.length === 0) {
+          showToast('当前日志中没有检测到 Scenecut 场景切换');
+          return;
+        }
+        state.currentScenecutIdx = (state.currentScenecutIdx + 1) % state.scenecuts.length;
+        updateScenecutCounter();
+        const frameIdx = state.scenecuts[state.currentScenecutIdx];
+        scrollToFrameIndex(frameIdx, true);
+        showToast(`已定位至 Scenecut #${state.currentScenecutIdx + 1} (Enc #${state.frames[frameIdx].encOrder})`);
+      });
+
+      const handleJump = () => {
+        const val = parseInt(els.jumpInput.value, 10);
+        if (isNaN(val)) return;
+        const mode = els.jumpTypeSelect.value;
+        const found = mode === 'enc'
+          ? state.frames.find(f => f.encOrder === val)
+          : state.frames.find(f => f.poc === val);
+
+        if (found) {
+          scrollToFrameIndex(found.idx, true);
+          showToast(`已定位至 ${mode.toUpperCase()} #${val} (Enc #${found.encOrder}, POC #${found.poc})`);
+        } else {
+          showToast(`未找到 ${mode.toUpperCase()} #${val}`);
+        }
+      };
+
+      els.jumpBtn.addEventListener('click', handleJump);
+      els.jumpInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') handleJump();
+      });
+
+      const jumpFromMinimap = (clientX) => {
+        const rect = els.minimapContainer.getBoundingClientRect();
+        const axisW = state.minimapExpanded ? 78 : 0;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left - axisW) / Math.max(1, rect.width - axisW)));
+        const displayFrames = getDisplayFrames();
+        const visibleCount = Math.max(1, Math.ceil(displayFrames.length / (state.minimapExpanded ? state.minimapZoom : 1)));
+        const index = Math.min(displayFrames.length - 1, Math.floor((state.minimapOffset || 0) + ratio * visibleCount));
+        const totalW = els.timelineCanvas.offsetWidth;
+        const targetEnc = displayFrames[index]?.encOrder ?? index;
+        const targetFrame = state.frames.findIndex(f => f.encOrder === targetEnc);
+        els.timelineViewport.scrollLeft = Math.max(0, targetFrame * state.spacing - els.timelineViewport.clientWidth * 0.5);
+      };
+
+      let minimapDragging = false;
+      let minimapDragX = 0, minimapDragOffset = 0;
+      els.minimapContainer.addEventListener('mousedown', (e) => {
+        lastMinimapPointer = { clientX: e.clientX, clientY: e.clientY };
+        minimapDragging = true;
+        minimapDragX = e.clientX;
+        minimapDragOffset = state.minimapOffset || 0;
+        if (!state.minimapExpanded) jumpFromMinimap(e.clientX);
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (!minimapDragging) return;
+        if (state.minimapExpanded) {
+          lastMinimapPointer = { clientX: e.clientX, clientY: e.clientY };
+          const rect = els.minimapContainer.getBoundingClientRect();
+          const n = getDisplayFrames().length;
+          const visibleCount = Math.max(1, Math.ceil(n / state.minimapZoom));
+          const axisW = 78;
+          const deltaFrames = (minimapDragX - e.clientX) / Math.max(1, rect.width - axisW) * visibleCount;
+          state.minimapOffset = Math.max(0, Math.min(n - visibleCount, minimapDragOffset + deltaFrames));
+          drawMinimap();
+        } else {
+          jumpFromMinimap(e.clientX);
+        }
+      });
+      window.addEventListener('mouseup', () => {
+        minimapDragging = false;
+      });
+
+      els.minimapMetricSelect.addEventListener('change', (e) => {
+        const nextMetric = e.target.value;
+        if ((nextMetric === 'psnr' && !state.hasPsnr) || (nextMetric === 'ssim' && !state.hasSsim)) {
+          e.target.value = state.minimapMetric;
+          return;
+        }
+        state.minimapMetric = nextMetric;
+        drawMinimap();
+      });
+
+      const hideMinimapTooltip = () => {
+        minimapTooltipPinned = false;
+        els.minimapTooltip.classList.add('hidden');
+      };
+
+      const minimapMetricHome = { parent: els.minimapMetricSelect.parentNode, next: els.minimapMetricSelect.nextSibling };
+      const minimapExpandHome = { parent: els.minimapExpandBtn.parentNode, next: els.minimapExpandBtn.nextSibling };
+      let minimapFloatingToolbar = null;
+
+      els.minimapExpandBtn.addEventListener('click', () => {
+        state.minimapExpanded = !state.minimapExpanded;
+        if (state.minimapExpanded) {
+          Object.assign(els.minimapContainer.style, {
+            position: 'fixed', left: '12px', right: '12px', bottom: '12px',
+            height: '66vh', zIndex: '10000', boxShadow: '0 0 0 100vmax rgba(0,0,0,0.58)',
+            borderColor: '#475569', cursor: 'grab'
+          });
+
+          minimapFloatingToolbar = document.createElement('div');
+          minimapFloatingToolbar.id = 'minimapFloatingToolbar';
+          Object.assign(minimapFloatingToolbar.style, {
+            position: 'fixed', left: '12px', right: '12px',
+            bottom: 'calc(66vh + 20px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px', zIndex: '10002',
+            pointerEvents: 'auto'
+          });
+          document.body.appendChild(minimapFloatingToolbar);
+          minimapFloatingToolbar.appendChild(els.minimapMetricSelect);
+          minimapFloatingToolbar.appendChild(els.minimapExpandBtn);
+
+          Object.assign(els.minimapExpandBtn.style, {
+            position: 'static', transform: 'none', zIndex: 'auto', padding: '8px 18px',
+            background: '#0f172a', borderColor: '#38bdf8', color: '#e0f2fe',
+            boxShadow: '0 4px 18px rgba(0,0,0,.55)', fontSize: '12px',
+            fontFamily: 'inherit', whiteSpace: 'nowrap', cursor: 'pointer'
+          });
+          Object.assign(els.minimapMetricSelect.style, {
+            position: 'static', left: 'auto', top: 'auto', zIndex: 'auto',
+            padding: '8px 12px', fontSize: '12px', fontFamily: 'inherit',
+            boxShadow: '0 4px 18px rgba(0,0,0,.45)', cursor: 'pointer'
+          });
+          els.minimapViewportBox.style.display = 'none';
+          els.minimapExpandBtn.textContent = '收起 ↓';
+          els.minimapExpandBtn.title = '向下收起 Minimap';
+        } else {
+          hideMinimapTooltip();
+          lastMinimapPointer = null;
+          if (minimapMetricHome.next && minimapMetricHome.next.parentNode === minimapMetricHome.parent) {
+            minimapMetricHome.parent.insertBefore(els.minimapMetricSelect, minimapMetricHome.next);
+          } else minimapMetricHome.parent.appendChild(els.minimapMetricSelect);
+          if (minimapExpandHome.next && minimapExpandHome.next.parentNode === minimapExpandHome.parent) {
+            minimapExpandHome.parent.insertBefore(els.minimapExpandBtn, minimapExpandHome.next);
+          } else minimapExpandHome.parent.appendChild(els.minimapExpandBtn);
+          if (minimapFloatingToolbar) {
+            minimapFloatingToolbar.remove();
+            minimapFloatingToolbar = null;
+          }
+          els.minimapContainer.removeAttribute('style');
+          els.minimapExpandBtn.removeAttribute('style');
+          els.minimapMetricSelect.removeAttribute('style');
+          els.minimapExpandBtn.textContent = '展开 ↑';
+          els.minimapExpandBtn.title = '向上展开 Minimap';
+          els.minimapViewportBox.style.display = '';
+          updateMinimapViewportBox();
+        }
+        if (!state.minimapExpanded) { state.minimapZoom = 1; state.minimapOffset = 0; }
+        requestAnimationFrame(drawMinimap);
+      });
+
+      els.minimapContainer.addEventListener('wheel', (e) => {
+        if (!state.minimapExpanded) return;
+        e.preventDefault();
+        lastMinimapPointer = { clientX: e.clientX, clientY: e.clientY };
+
+        const n = getDisplayFrames().length;
+        const rect = els.minimapContainer.getBoundingClientRect();
+        const axisW = 78;
+        const plotW = Math.max(1, rect.width - axisW);
+        const oldZoom = state.minimapZoom || 1;
+        const oldCount = Math.max(1, Math.ceil(n / oldZoom));
+
+        if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+          const rawDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          const deltaFrames = (rawDelta / plotW) * oldCount * 1.15;
+          state.minimapOffset = Math.max(0, Math.min(n - oldCount, (state.minimapOffset || 0) + deltaFrames));
+          drawMinimap();
+          return;
+        }
+
+        const factor = e.deltaY < 0 ? 1.25 : 0.8;
+        const nextZoom = Math.max(1, Math.min(64, oldZoom * factor));
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - axisW) / plotW));
+        const anchor = (state.minimapOffset || 0) + ratio * oldCount;
+        const newCount = Math.max(1, Math.ceil(n / nextZoom));
+        state.minimapZoom = nextZoom;
+        state.minimapOffset = Math.max(0, Math.min(n - newCount, anchor - ratio * newCount));
+        drawMinimap();
+      }, { passive: false });
+
+      els.minimapContainer.addEventListener('mousemove', (e) => {
+        if (!state.minimapExpanded) {
+          lastMinimapPointer = null;
+          if (!minimapTooltipPinned) els.minimapTooltip.classList.add('hidden');
+          return;
+        }
+        lastMinimapPointer = { clientX: e.clientX, clientY: e.clientY };
+        if (!minimapTooltipPinned) updateMinimapTooltip(e);
+      });
+
+      els.minimapContainer.addEventListener('mousedown', (e) => {
+        if (!state.minimapExpanded) return;
+        lastMinimapPointer = { clientX: e.clientX, clientY: e.clientY };
+        minimapTooltipPinned = !minimapTooltipPinned;
+        updateMinimapTooltip(e);
+      });
+
+      els.minimapContainer.addEventListener('mouseleave', () => {
+        if (!minimapTooltipPinned) {
+          lastMinimapPointer = null;
+          els.minimapTooltip.classList.add('hidden');
+        }
+      });
+
+      els.logFileInput.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const parsed = parseHevcLog(ev.target.result);
+          loadDataset(parsed, file.name, true);
+          showToast(`成功解析 ${file.name}，共加载 ${parsed.frames.length} 帧！`);
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+      });
+
+      els.openPasteModalBtn.addEventListener('click', () => {
+        els.pasteModal.classList.remove('hidden');
+        els.pasteModal.classList.add('flex');
+      });
+      const closePasteModal = () => {
+        els.pasteModal.classList.add('hidden');
+        els.pasteModal.classList.remove('flex');
+      };
+      els.closePasteModalBtn.addEventListener('click', closePasteModal);
+      els.cancelPasteBtn.addEventListener('click', closePasteModal);
+      els.confirmPasteBtn.addEventListener('click', () => {
+        const text = els.pasteTextarea.value;
+        const parsed = parseHevcLog(text);
+        if (parsed.frames.length > 0) {
+          loadDataset(parsed, '自定义粘贴日志', true);
+          closePasteModal();
+          showToast(`成功解析粘贴文本，共加载 ${parsed.frames.length} 帧！`);
+        } else {
+          showToast('未能识别有效的 HEVC 编码日志格式，请确保包含逗号分隔的帧记录');
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        renderLaneHeaders();
+        updateCanvasDimensions();
+        drawMinimap();
+        renderVisibleViewport(true);
+      });
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      bindEvents();
+      const initialParsed = parseHevcLog(EMBEDDED_LOG_DATA);
+      loadDataset(initialParsed, '内置演示片段', false);
+    });
+  </script>
+</body>
+</html>
